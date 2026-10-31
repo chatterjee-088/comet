@@ -117,6 +117,13 @@ def search_index(query):
 def home():
     return render_template_string(PAGE, query="", results=[])
 
+@app.get("/status")
+def status():
+    conn = connect()
+    count = conn.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
+    conn.close()
+    return {"database": str(DB), "exists": DB.exists(), "pages": count}
+
 @app.get("/search")
 def search():
     query = request.args.get("q", "").strip()
