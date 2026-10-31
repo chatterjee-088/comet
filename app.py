@@ -1,0 +1,129 @@
+from flask import Flask, request, render_template_string
+import os
+import sqlite3
+import re
+from pathlib import Path
+
+# Set COMET_DB to a path on the host's persistent disk in production.  Leaving
+# it unset preserves the existing local-file behaviour for development.
+DB = Path(os.environ.get("COMET_DB", Path(__file__).with_name("comet.db")))
+app = Flask(__name__)
+
+PAGE = r"""
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if query %}{{ query }} — {% endif %}Comet</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:#292929;font:15px Arial,Helvetica,sans-serif}
+.home{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:28px 20px 12vh}
+.brand{font:700 clamp(58px,11vw,88px) Georgia,"Times New Roman",serif;letter-spacing:-6px;color:#111;line-height:1;margin:0 0 34px}
+.brand span,.small-brand span{color:#777}
+.search-form{display:flex;width:min(590px,92vw);height:46px;border:1px solid #999;background:#fff}
+.search-form:focus-within{border-color:#222;box-shadow:0 0 0 1px #222}
+.search-form input{flex:1;min-width:0;border:0;outline:0;padding:0 15px;font-size:16px;color:#111;background:transparent}
+button{border:0;border-left:1px solid #aaa;background:#eee;color:#222;padding:0 20px;font-size:13px;cursor:pointer}
+button:hover{background:#ddd}
+.footer{position:fixed;bottom:0;left:0;right:0;padding:13px 20px;border-top:1px solid #eee;color:#999;font-size:11px;display:flex;justify-content:space-between;background:#fff}
+.results-header{border-bottom:1px solid #dedede;padding:17px max(22px,calc((100vw - 1050px)/2));display:flex;align-items:center;gap:28px}
+.small-brand{color:#111;text-decoration:none;font:700 30px Georgia,serif;letter-spacing:-2px;white-space:nowrap}
+.results-header .search-form{width:min(590px,70vw);height:40px}
+.results-header input{font-size:15px}
+.results{width:min(650px,calc(100% - 42px));margin:0 auto 80px;transform:translateX(-190px)}
+.meta{color:#888;font-size:12px;margin:20px 0 22px}
+.result{margin:0 0 25px}
+.result-title{color:#222;font-size:18px;line-height:1.35;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}
+.result-title:visited{color:#555}
+.result-title:hover{color:#000}
+.result-url{color:#777;font-size:12px;margin:4px 0;overflow-wrap:anywhere}
+.snippet{color:#555;font-size:14px;line-height:1.5}
+.empty{color:#555;line-height:1.6;padding:8px 0}
+@media(max-width:850px){.results{transform:none}.results-header{gap:15px;padding:14px 16px}.small-brand{font-size:25px}.results-header .search-form{width:auto;flex:1}.footer{position:static}}
+@media(max-width:430px){.results-header{flex-wrap:wrap}.results-header .search-form{flex-basis:100%}.brand{letter-spacing:-4px}}
+</style>
+</head>
+<body>
+{% if not query %}
+<main class="home">
+<h1 class="brand">Comet<span>.</span></h1>
+<form class="search-form" action="/search" method="get">
+<input name="q" type="search" autofocus autocomplete="off" aria-label="Search Comet">
+<button type="submit">Search</button>
+</form>
+</main>
+<footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
+{% else %}
+<header class="results-header">
+<a class="small-brand" href="/">Comet<span>.</span></a>
+<form class="search-form" action="/search" method="get">
+<input name="q" type="search" value="{{ query|e }}" aria-label="Search Comet">
+<button type="submit">Search</button>
+</form>
+</header>
+<main class="results">
+<div class="meta">Results for <strong>{{ query }}</strong> · {{ results|length }} found in Comet's index</div>
+{% if results %}
+{% for item in results %}
+<article class="result">
+<a class="result-title" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
+<div class="result-url">{{ item.url }}</div>
+<div class="snippet">{{ item.snippet }}</div>
+</article>
+{% endfor %}
+{% else %}
+<div class="empty">No matching pages in Comet's index yet. Add and crawl a source website, then try again.</div>
+{% endif %}
+</main>
+<footer class="footer"><span>COMET SEARCH</span><span>INDEPENDENT LOCAL INDEX</span></footer>
+{% endif %}
+</body>
+</html>
+"""
+
+def connect():
+    conn = sqlite3.connect(DB)
+    conn.row_factory = sqlite3.Row
+    conn.execute("""CREATE TABLE IF NOT EXISTS pages (
+        url TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL
+    )""")
+    return conn
+
+def search_index(query):
+    words = [word.lower() for word in re.findall(r"[A-Za-z0-9]{2,}", query)][:8]
+    if not words:
+        return []
+    conn = connect()
+    rows = conn.execute("SELECT title,url,content FROM pages").fetchall()
+    conn.close()
+    ranked = []
+    for row in rows:
+        title = (row["title"] or "").lower()
+        content = (row["content"] or "").lower()
+        score = sum(title.count(word) * 5 + content.count(word) for word in words)
+        if score:
+            positions = [content.find(word) for word in words if word in content]
+            start = max(0, min(positions or [0]) - 85)
+            snippet = re.sub(r"\s+", " ", row["content"][start:start + 260]).strip()
+            ranked.append((score, {
+                "title": row["title"], "url": row["url"], "snippet": snippet
+            }))
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in ranked[:10]]
+
+@app.get("/")
+def home():
+    return render_template_string(PAGE, query="", results=[])
+
+@app.get("/search")
+def search():
+    query = request.args.get("q", "").strip()
+    results = search_index(query) if query else []
+    return render_template_string(PAGE, query=query, results=results)
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "5000"))
+    print(f"Comet is running at http://127.0.0.1:{port}")
+    app.run(host="0.0.0.0", port=port, debug=False)

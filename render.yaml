@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: comet-search
+    runtime: docker
+    healthCheckPath: /
+    disk:
+      name: comet-index
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: COMET_DB
+        value: /var/data/comet.db
