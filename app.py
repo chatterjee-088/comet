@@ -34,7 +34,9 @@ body{margin:0;background:#fff;color:#292929;font:15px Arial,Helvetica,sans-serif
 button{border:0;border-left:1px solid #aaa;background:#eee;color:#222;padding:0 20px;font-size:13px;cursor:pointer}
 button:hover{background:#ddd}
 .footer{position:fixed;bottom:0;left:0;right:0;padding:13px 20px;border-top:1px solid #eee;color:#999;font-size:11px;display:flex;justify-content:space-between;background:#fff}
-.headlines{list-style:none;margin:26px 0 0;padding:0;width:min(590px,92vw)}
+.news{width:min(590px,92vw);margin-top:36px}
+.news h2{font:700 clamp(24px,4vw,34px) Georgia,"Times New Roman",serif;letter-spacing:-1.5px;color:#111;line-height:1.1;margin:0 0 16px}
+.headlines{list-style:none;margin:0;padding:0}
 .headlines li{margin:0 0 14px}
 .headlines a{color:#222;font-size:15px;line-height:1.4;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}
 .headlines a:visited{color:#555}
@@ -66,11 +68,14 @@ button:hover{background:#ddd}
 <button type="submit">Search</button>
 </form>
 {% if headlines %}
+<section class="news">
+<h2>Top headlines</h2>
 <ul class="headlines">
 {% for h in headlines %}
 <li><a href="{{ h.url }}" target="_blank" rel="noopener noreferrer">{{ h.title }}</a><span>{{ h.source }}</span></li>
 {% endfor %}
 </ul>
+</section>
 {% endif %}
 </main>
 <footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
@@ -140,7 +145,7 @@ NEWS_FEEDS = [
     ("NY Times", "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml"),
     ("The Telegraph", "https://www.telegraph.co.uk/rss.xml"),
 ]
-HEADLINE_COUNT = 2
+HEADLINE_COUNT = 3
 NEWS_TTL = 600  # seconds between refreshes
 _news = {"ts": 0.0, "items": []}
 _news_lock = threading.Lock()
