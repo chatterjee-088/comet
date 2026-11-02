@@ -2,7 +2,13 @@ from flask import Flask, request, render_template_string
 import os
 import sqlite3
 import re
+import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import feedparser
+import requests
 
 # Set COMET_DB to a path on the host's persistent disk in production.  Leaving
 # it unset preserves the existing local-file behaviour for development.
@@ -28,6 +34,12 @@ body{margin:0;background:#fff;color:#292929;font:15px Arial,Helvetica,sans-serif
 button{border:0;border-left:1px solid #aaa;background:#eee;color:#222;padding:0 20px;font-size:13px;cursor:pointer}
 button:hover{background:#ddd}
 .footer{position:fixed;bottom:0;left:0;right:0;padding:13px 20px;border-top:1px solid #eee;color:#999;font-size:11px;display:flex;justify-content:space-between;background:#fff}
+.headlines{list-style:none;margin:26px 0 0;padding:0;width:min(590px,92vw)}
+.headlines li{margin:0 0 14px}
+.headlines a{color:#222;font-size:15px;line-height:1.4;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}
+.headlines a:visited{color:#555}
+.headlines a:hover{color:#000}
+.headlines span{display:block;margin-top:3px;color:#999;font-size:11px;letter-spacing:.5px;text-transform:uppercase}
 .results-header{border-bottom:1px solid #dedede;padding:17px max(22px,calc((100vw - 1050px)/2));display:flex;align-items:center;gap:28px}
 .small-brand{color:#111;text-decoration:none;font:700 30px Georgia,serif;letter-spacing:-2px;white-space:nowrap}
 .results-header .search-form{width:min(590px,70vw);height:40px}
@@ -53,6 +65,13 @@ button:hover{background:#ddd}
 <input name="q" type="search" autofocus autocomplete="off" aria-label="Search Comet">
 <button type="submit">Search</button>
 </form>
+{% if headlines %}
+<ul class="headlines">
+{% for h in headlines %}
+<li><a href="{{ h.url }}" target="_blank" rel="noopener noreferrer">{{ h.title }}</a><span>{{ h.source }}</span></li>
+{% endfor %}
+</ul>
+{% endif %}
 </main>
 <footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
 {% else %}
@@ -113,9 +132,49 @@ def search_index(query):
     ranked.sort(key=lambda item: item[0], reverse=True)
     return [item[1] for item in ranked[:10]]
 
+# Home page headlines. Feeds are listed in priority order; each feed's first
+# story is its lead story, and the first HEADLINE_COUNT leads are shown.
+NEWS_FEEDS = [
+    ("BBC", "https://feeds.bbci.co.uk/news/rss.xml"),
+    ("NDTV", "https://feeds.feedburner.com/ndtvnews-top-stories"),
+    ("NY Times", "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml"),
+    ("The Telegraph", "https://www.telegraph.co.uk/rss.xml"),
+]
+HEADLINE_COUNT = 2
+NEWS_TTL = 600  # seconds between refreshes
+_news = {"ts": 0.0, "items": []}
+_news_lock = threading.Lock()
+
+def _lead_story(feed):
+    name, url = feed
+    try:
+        r = requests.get(url, timeout=3, headers={"User-Agent": "CometSearch/1.0"})
+        r.raise_for_status()
+        for entry in feedparser.parse(r.content).entries[:3]:
+            title = (entry.get("title") or "").strip()
+            link = entry.get("link") or ""
+            if title and link.startswith(("http://", "https://")):
+                return {"source": name, "title": title, "url": link}
+    except Exception:
+        pass
+    return None
+
+def top_headlines():
+    with _news_lock:
+        if time.time() - _news["ts"] > NEWS_TTL:
+            with ThreadPoolExecutor(max_workers=len(NEWS_FEEDS)) as pool:
+                stories = [s for s in pool.map(_lead_story, NEWS_FEEDS) if s]
+            if stories:
+                _news["items"] = stories[:HEADLINE_COUNT]
+                _news["ts"] = time.time()
+            else:
+                # Every feed failed: keep the old headlines and retry in a minute.
+                _news["ts"] = time.time() - NEWS_TTL + 60
+        return list(_news["items"])
+
 @app.get("/")
 def home():
-    return render_template_string(PAGE, query="", results=[])
+    return render_template_string(PAGE, query="", results=[], headlines=top_headlines())
 
 @app.get("/status")
 def status():
