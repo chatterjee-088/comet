@@ -209,15 +209,14 @@ def search_index(query):
     return [item[1] for item in ranked[:10]]
 
 # Wider-web results. The search page appears instantly with Comet's own results;
-# when the index has fewer than FALLBACK_BELOW results, the page's script asks
-# /api/web, which queries these free sources in parallel. No keys are needed.
+# then the page's script asks /api/web for every search, which queries these
+# free sources in parallel. No keys are needed.
 # Keep the attribution the page shows: Wikipedia and Stack Overflow content is
 # CC BY-SA, and Marginalia's is CC BY-NC-SA (non-commercial use only).
 # Set MARGINALIA_KEY to a personal key to avoid the shared public key's rate limit.
 MARGINALIA_KEY = os.environ.get("MARGINALIA_KEY", "public")
 BOT_UA = "CometSearch/1.0 (https://comet-qrmb.onrender.com)"  # Wikimedia and Open Library ask for a descriptive User-Agent
-FALLBACK_BELOW = 5
-WEB_TTL = 600  # seconds to cache a query's web results
+WEB_TTL = 1800  # seconds to cache a query's web results (saves the free APIs' quotas)
 _web_cache = {}
 CREDITS = {
     "Wikipedia": ("https://www.wikipedia.org", "CC BY-SA 4.0"),
@@ -401,7 +400,7 @@ def search():
     local = search_index(query) if query else []
     return render_template_string(
         PAGE, query=query, results=local, local_count=len(local),
-        web_pending=bool(query) and len(local) < FALLBACK_BELOW,
+        web_pending=bool(query),
     )
 
 @app.get("/api/web")
