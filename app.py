@@ -2,10 +2,12 @@ from flask import Flask, request, render_template_string
 import os
 import sqlite3
 import re
+import html
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import quote
 
 import feedparser
 import requests
@@ -78,7 +80,7 @@ button:hover{background:#ddd}
 </section>
 {% endif %}
 </main>
-<footer class="footer"><span>COMET SEARCH</span></footer>
+<footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
 {% else %}
 <header class="results-header">
 <a class="small-brand" href="/">Comet<span>.</span></a>
@@ -88,17 +90,17 @@ button:hover{background:#ddd}
 </form>
 </header>
 <main class="results">
-<div class="meta">Results for <strong>{{ query }}</strong> · {{ results|length }} found in Comet's index</div>
+<div class="meta">Results for <strong>{{ query }}</strong> · {{ local_count }} from Comet's index{% if web_count %} · {{ web_count }} from the wider web via{% if 'Wikipedia' in web_sources %} <a href="https://www.wikipedia.org" target="_blank" rel="noopener noreferrer">Wikipedia</a> (CC BY-SA 4.0){% endif %}{% if 'Wikipedia' in web_sources and 'Marginalia' in web_sources %} and{% endif %}{% if 'Marginalia' in web_sources %} <a href="https://marginalia-search.com" target="_blank" rel="noopener noreferrer">Marginalia Search</a> (CC BY-NC-SA 4.0){% endif %}{% endif %}</div>
 {% if results %}
 {% for item in results %}
 <article class="result">
 <a class="result-title" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
-<div class="result-url">{{ item.url }}</div>
+<div class="result-url">{{ item.url }}{% if item.source %} · {{ item.source }}{% endif %}</div>
 <div class="snippet">{{ item.snippet }}</div>
 </article>
 {% endfor %}
 {% else %}
-<div class="empty">No matching pages in Comet's index yet. Add and crawl a source website, then try again.</div>
+<div class="empty">No matching pages found. Try different words.</div>
 {% endif %}
 </main>
 <footer class="footer"><span>COMET SEARCH</span><span>INDEPENDENT LOCAL INDEX</span></footer>
@@ -115,11 +117,32 @@ def connect():
     )""")
     return conn
 
+def fts_search(conn, words):
+    """Fast ranked search using the pages_fts index built by crawl_top.py."""
+    for joiner in (" ", " OR "):  # every word first, then any word
+        match = joiner.join(f'"{word}"' for word in words)
+        rows = conn.execute(
+            """SELECT p.title, p.url, snippet(pages_fts, 1, '', '', ' ... ', 40) AS snip
+               FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid
+               WHERE pages_fts MATCH ?
+               ORDER BY bm25(pages_fts, 5.0, 1.0)
+               LIMIT 10""",
+            (match,),
+        ).fetchall()
+        if rows:
+            return [{"title": r["title"], "url": r["url"], "snippet": r["snip"]} for r in rows]
+    return []
+
 def search_index(query):
     words = [word.lower() for word in re.findall(r"[A-Za-z0-9]{2,}", query)][:8]
     if not words:
         return []
     conn = connect()
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='pages_fts'").fetchone():
+        results = fts_search(conn, words)
+        conn.close()
+        return results
+    # Older databases without the fast index: scan every page (fine for small indexes).
     rows = conn.execute("SELECT title,url,content FROM pages").fetchall()
     conn.close()
     ranked = []
@@ -136,6 +159,84 @@ def search_index(query):
             }))
     ranked.sort(key=lambda item: item[0], reverse=True)
     return [item[1] for item in ranked[:10]]
+
+# Wider-web fallback. When Comet's own index returns fewer than FALLBACK_BELOW
+# results, the query also goes to two free sources, run in parallel:
+#   Wikipedia (CC BY-SA 4.0): broad general knowledge, no key needed.
+#   Marginalia Search (CC BY-NC-SA 4.0): independent indie web, non-commercial
+#   use only. Set MARGINALIA_KEY to a personal key to avoid the shared public
+#   key's rate limit.
+# Keep the attribution line in the results page.
+MARGINALIA_KEY = os.environ.get("MARGINALIA_KEY", "public")
+WIKI_UA = "CometSearch/1.0 (https://comet-qrmb.onrender.com)"  # Wikimedia asks for a descriptive User-Agent
+FALLBACK_BELOW = 5
+WEB_TTL = 600  # seconds to cache a query's web results
+_web_cache = {}
+
+def _marginalia(query, count=10):
+    try:
+        r = requests.get(
+            "https://api2.marginalia-search.com/search",
+            params={"query": query, "count": count},
+            headers={"API-Key": MARGINALIA_KEY},
+            timeout=4,
+        )
+        if r.status_code != 200:  # rate limited or down
+            return []
+        out = []
+        for item in r.json().get("results", []):
+            url = item.get("url") or ""
+            if url.startswith(("http://", "https://")):
+                out.append({
+                    "title": item.get("title") or url,
+                    "url": url,
+                    "snippet": item.get("description") or "",
+                    "source": "Marginalia",
+                })
+        return out
+    except Exception:
+        return []
+
+def _wikipedia(query, count=3):
+    try:
+        r = requests.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={"action": "query", "list": "search", "srsearch": query,
+                    "srlimit": count, "srprop": "snippet", "format": "json", "utf8": 1},
+            headers={"User-Agent": WIKI_UA},
+            timeout=4,
+        )
+        if r.status_code != 200:
+            return []
+        out = []
+        for item in r.json().get("query", {}).get("search", []):
+            title = item.get("title") or ""
+            if not title:
+                continue
+            snippet = html.unescape(re.sub(r"<[^>]+>", "", item.get("snippet") or ""))
+            out.append({
+                "title": title,
+                "url": "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_")),
+                "snippet": snippet + "...",
+                "source": "Wikipedia",
+            })
+        return out
+    except Exception:
+        return []
+
+def web_fallback(query):
+    key = query.lower()
+    hit = _web_cache.get(key)
+    if hit and time.time() - hit[0] < WEB_TTL:
+        return hit[1]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        wiki, indie = pool.map(lambda fetch: fetch(query), (_wikipedia, _marginalia))
+    results = wiki + indie
+    if results:  # never cache a failure
+        if len(_web_cache) > 500:
+            _web_cache.clear()
+        _web_cache[key] = (time.time(), results)
+    return results
 
 # Home page headlines. Feeds are listed in priority order; each feed's first
 # story is its lead story, and the first HEADLINE_COUNT leads are shown.
@@ -181,6 +282,17 @@ def top_headlines():
 def home():
     return render_template_string(PAGE, query="", results=[], headlines=top_headlines())
 
+@app.get("/bot")
+def bot_info():
+    text = (
+        "CometBot is the crawler for Comet, a small independent search engine.\n"
+        "It reads robots.txt, then fetches at most the home page of a site.\n"
+        "To block it, add these two lines to your robots.txt:\n"
+        "User-agent: CometBot\n"
+        "Disallow: /\n"
+    )
+    return text, 200, {"Content-Type": "text/plain; charset=utf-8"}
+
 @app.get("/status")
 def status():
     conn = connect()
@@ -191,8 +303,16 @@ def status():
 @app.get("/search")
 def search():
     query = request.args.get("q", "").strip()
-    results = search_index(query) if query else []
-    return render_template_string(PAGE, query=query, results=results)
+    local = search_index(query) if query else []
+    web = []
+    if query and len(local) < FALLBACK_BELOW:
+        seen = {item["url"] for item in local}
+        web = [item for item in web_fallback(query) if item["url"] not in seen]
+    return render_template_string(
+        PAGE, query=query, results=local + web,
+        local_count=len(local), web_count=len(web),
+        web_sources={item["source"] for item in web},
+    )
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "5000"))
