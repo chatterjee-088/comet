@@ -174,7 +174,7 @@ def fts_search(conn, words):
                FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid
                WHERE pages_fts MATCH ?
                ORDER BY bm25(pages_fts, 5.0, 1.0)
-               LIMIT 10""",
+               LIMIT 2""",
             (match,),
         ).fetchall()
         if rows:
@@ -206,7 +206,7 @@ def search_index(query):
                 "title": row["title"], "url": row["url"], "snippet": snippet
             }))
     ranked.sort(key=lambda item: item[0], reverse=True)
-    return [item[1] for item in ranked[:10]]
+    return [item[1] for item in ranked[:2]]
 
 # Wider-web results. The search page appears instantly with Comet's own results;
 # then the page's script asks /api/web for every search, which queries these
