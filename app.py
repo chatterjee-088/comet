@@ -174,7 +174,7 @@ def fts_search(conn, words):
                FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid
                WHERE pages_fts MATCH ?
                ORDER BY bm25(pages_fts, 5.0, 1.0)
-               LIMIT 02""",
+               LIMIT 10""",
             (match,),
         ).fetchall()
         if rows:
