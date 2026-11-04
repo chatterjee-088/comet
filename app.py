@@ -16,6 +16,7 @@ import requests
 
 # Set COMET_DB to a path on the host's persistent disk in production.  Leaving
 # it unset preserves the existing local-file behaviour for development.
+SHOW_INDEX = False  # False: the results page shows only web results. True: Comet's own crawled pages appear first.
 LOCAL_FIRST = 2  # Comet's own results shown before the wider web; the rest are tucked under "More"
 DB = Path(os.environ.get("COMET_DB", Path(__file__).with_name("comet.db")))
 app = Flask(__name__)
@@ -125,7 +126,7 @@ button:hover{background:#ddd}
 </main>
 <script>
 (function () {
-  var SHOW = 15;
+  var SHOW = 8;
   var box = document.getElementById("web");
   if (!box) return;
   var status = document.getElementById("web-status");
@@ -554,7 +555,7 @@ def status():
 @app.get("/search")
 def search():
     query = request.args.get("q", "").strip()
-    local = search_index(query) if query else []
+    local = search_index(query) if (query and SHOW_INDEX) else []
     return render_template_string(
         PAGE, query=query, results=local, local_count=len(local), first_n=LOCAL_FIRST,
         web_pending=bool(query),
