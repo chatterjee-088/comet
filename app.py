@@ -5,6 +5,8 @@ import re
 import html
 import time
 import threading
+from functools import partial
+from itertools import zip_longest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
@@ -14,6 +16,7 @@ import requests
 
 # Set COMET_DB to a path on the host's persistent disk in production.  Leaving
 # it unset preserves the existing local-file behaviour for development.
+LOCAL_FIRST = 2  # Comet's own results shown before the wider web; the rest are tucked under "More"
 DB = Path(os.environ.get("COMET_DB", Path(__file__).with_name("comet.db")))
 app = Flask(__name__)
 
@@ -48,7 +51,7 @@ button:hover{background:#ddd}
 .small-brand{color:#111;text-decoration:none;font:700 30px Georgia,serif;letter-spacing:-2px;white-space:nowrap}
 .results-header .search-form{width:min(590px,70vw);height:40px}
 .results-header input{font-size:15px}
-.results{width:min(650px,calc(100% - 42px));margin:0 auto 80px;transform:translateX(-190px)}
+.results{width:min(650px,calc(100% - 42px));margin:26px auto 80px;transform:translateX(-190px)}
 .meta{color:#888;font-size:12px;margin:20px 0 22px}
 .result{margin:0 0 25px}
 .result-title{color:#222;font-size:18px;line-height:1.35;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}
@@ -57,6 +60,11 @@ button:hover{background:#ddd}
 .result-url{color:#777;font-size:12px;margin:4px 0;overflow-wrap:anywhere}
 .snippet{color:#555;font-size:14px;line-height:1.5}
 .empty{color:#555;line-height:1.6;padding:8px 0}
+.empty:empty{display:none}
+.credits{color:#999;font-size:11px;line-height:1.5;margin:4px 0 24px}
+.credits a{color:#999}
+.more{margin:8px 0 25px}
+.more summary{cursor:pointer;color:#555;font-size:13px;margin:0 0 20px}
 @media(max-width:850px){.results{transform:none}.results-header{gap:15px;padding:14px 16px}.small-brand{font-size:25px}.results-header .search-form{width:auto;flex:1}.footer{position:static}}
 @media(max-width:430px){.results-header{flex-wrap:wrap}.results-header .search-form{flex-basis:100%}.brand{letter-spacing:-4px}}
 </style>
@@ -90,8 +98,7 @@ button:hover{background:#ddd}
 </form>
 </header>
 <main class="results">
-<div class="meta">Results for <strong>{{ query }}</strong> · {{ local_count }} from Comet's index</div>
-{% for item in results %}
+{% for item in results[:first_n] %}
 <article class="result">
 <a class="result-title" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
 <div class="result-url">{{ item.url }}</div>
@@ -100,13 +107,25 @@ button:hover{background:#ddd}
 {% endfor %}
 {% if web_pending %}
 <div id="web" data-q="{{ query }}">
-<div class="empty" id="web-status">Looking across the wider web...</div>
-<noscript>JavaScript is needed to load results from the wider web.</noscript>
+<div class="empty" id="web-status">{% if not results %}Searching...{% endif %}</div>
 </div>
+{% endif %}
+{% if results|length > first_n %}
+<details class="more">
+<summary>More results ({{ results|length - first_n }})</summary>
+{% for item in results[first_n:] %}
+<article class="result">
+<a class="result-title" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
+<div class="result-url">{{ item.url }}</div>
+<div class="snippet">{{ item.snippet }}</div>
+</article>
+{% endfor %}
+</details>
 {% endif %}
 </main>
 <script>
 (function () {
+  var SHOW = 15;
   var box = document.getElementById("web");
   if (!box) return;
   var status = document.getElementById("web-status");
@@ -116,6 +135,13 @@ button:hover{background:#ddd}
     if (text) e.textContent = text;
     return e;
   }
+  function card(i) {
+    var article = el("article", "result");
+    var a = el("a", "result-title", i.title);
+    a.href = i.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    article.append(a, el("div", "result-url", i.url + " · " + i.source), el("div", "snippet", i.snippet));
+    return article;
+  }
   fetch("/api/web?q=" + encodeURIComponent(box.dataset.q))
     .then(function (r) {
       if (!r.ok) throw new Error("status " + r.status);
@@ -124,34 +150,44 @@ button:hover{background:#ddd}
     .then(function (d) {
       var seen = new Set(Array.prototype.map.call(
         document.querySelectorAll(".result-title"), function (a) { return a.href; }));
+      var hasLocal = seen.size > 0;
       var items = d.results.filter(function (i) {
-        try { return !seen.has(new URL(i.url).href); } catch (e) { return false; }
+        try {
+          var href = new URL(i.url).href;
+          if (seen.has(href)) return false;
+          seen.add(href);
+          return true;
+        } catch (e) { return false; }
       });
-      if (!items.length) { status.textContent = "No more results found. Try different words."; return; }
+      if (!items.length) {
+        if (hasLocal) { status.remove(); } else { status.textContent = "No results found."; }
+        return;
+      }
       status.remove();
-      var meta = el("div", "meta", items.length + " from the wider web via ");
+      items.slice(0, SHOW).forEach(function (i) { box.append(card(i)); });
+      if (items.length > SHOW) {
+        var more = el("details", "more");
+        more.append(el("summary", "", "More results (" + (items.length - SHOW) + ")"));
+        items.slice(SHOW).forEach(function (i) { more.append(card(i)); });
+        box.append(more);
+      }
+      var credits = el("div", "credits", "Sources: ");
       d.credits.forEach(function (c, n) {
-        if (n) meta.append(n === d.credits.length - 1 ? " and " : ", ");
+        if (n) credits.append(", ");
         var a = el("a", "", c.name);
         a.href = c.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-        meta.append(a);
-        if (c.license) meta.append(" (" + c.license + ")");
+        credits.append(a);
+        if (c.license) credits.append(" (" + c.license + ")");
       });
-      box.append(meta);
-      items.forEach(function (i) {
-        var article = el("article", "result");
-        var a = el("a", "result-title", i.title);
-        a.href = i.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-        article.append(a, el("div", "result-url", i.url + " · " + i.source), el("div", "snippet", i.snippet));
-        box.append(article);
-      });
+      box.append(credits);
     })
     .catch(function () {
-      status.textContent = "Could not load results from the wider web right now. Try again in a minute.";
+      if (document.querySelector(".result-title")) { status.remove(); }
+      else { status.textContent = "No results right now. Try again in a minute."; }
     });
 })();
 </script>
-<footer class="footer"><span>COMET SEARCH</span><span>INDEPENDENT LOCAL INDEX</span></footer>
+<footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
 {% endif %}
 </body>
 </html>
@@ -174,7 +210,7 @@ def fts_search(conn, words):
                FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid
                WHERE pages_fts MATCH ?
                ORDER BY bm25(pages_fts, 5.0, 1.0)
-               LIMIT 2""",
+               LIMIT 10""",
             (match,),
         ).fetchall()
         if rows:
@@ -206,25 +242,39 @@ def search_index(query):
                 "title": row["title"], "url": row["url"], "snippet": snippet
             }))
     ranked.sort(key=lambda item: item[0], reverse=True)
-    return [item[1] for item in ranked[:2]]
+    return [item[1] for item in ranked[:10]]
 
 # Wider-web results. The search page appears instantly with Comet's own results;
 # then the page's script asks /api/web for every search, which queries these
-# free sources in parallel. No keys are needed.
-# Keep the attribution the page shows: Wikipedia and Stack Overflow content is
-# CC BY-SA, and Marginalia's is CC BY-NC-SA (non-commercial use only).
-# Set MARGINALIA_KEY to a personal key to avoid the shared public key's rate limit.
+# free, keyless sources in parallel. Keep the attribution the page shows:
+# Wikimedia and Stack Overflow content is CC BY-SA, and Marginalia's is CC BY-NC-SA
+# (non-commercial use only).
+# Optional settings (environment variables):
+#   MARGINALIA_KEY    personal Marginalia key, avoids the shared public key's rate limit
+#   OPENALEX_MAILTO   your email, puts OpenAlex requests in its faster "polite pool"
 MARGINALIA_KEY = os.environ.get("MARGINALIA_KEY", "public")
+OPENALEX_MAILTO = os.environ.get("OPENALEX_MAILTO", "")
 BOT_UA = "CometSearch/1.0 (https://comet-qrmb.onrender.com)"  # Wikimedia and Open Library ask for a descriptive User-Agent
 WEB_TTL = 1800  # seconds to cache a query's web results (saves the free APIs' quotas)
 _web_cache = {}
 CREDITS = {
     "Wikipedia": ("https://www.wikipedia.org", "CC BY-SA 4.0"),
     "Marginalia": ("https://marginalia-search.com", "CC BY-NC-SA 4.0"),
+    "GDELT News": ("https://www.gdeltproject.org", ""),
+    "Wiktionary": ("https://www.wiktionary.org", "CC BY-SA 4.0"),
     "Hacker News": ("https://news.ycombinator.com", ""),
     "Stack Overflow": ("https://stackoverflow.com", "CC BY-SA"),
+    "OpenAlex": ("https://openalex.org", "CC0"),
     "Open Library": ("https://openlibrary.org", ""),
     "Internet Archive": ("https://archive.org", ""),
+    "Project Gutenberg": ("https://www.gutenberg.org", ""),
+    "Wikibooks": ("https://www.wikibooks.org", "CC BY-SA 4.0"),
+    "Wikivoyage": ("https://www.wikivoyage.org", "CC BY-SA 4.0"),
+    "Europe PMC": ("https://europepmc.org", ""),
+    "MDN": ("https://developer.mozilla.org", "CC BY-SA"),
+    "npm": ("https://www.npmjs.com", ""),
+    "NASA": ("https://images.nasa.gov", ""),
+    "Library of Congress": ("https://www.loc.gov", ""),
 }
 
 def _get_json(url, params, headers=None):
@@ -237,27 +287,50 @@ def _get_json(url, params, headers=None):
 def _http(url):
     return isinstance(url, str) and url.startswith(("http://", "https://"))
 
-def _wikipedia(query, count=3):
-    data = _get_json("https://en.wikipedia.org/w/api.php", {
+def _text(value, limit=240):
+    """Plain text from API fields that may hold HTML, entities or a list."""
+    if isinstance(value, list):
+        value = value[0] if value else ""
+    value = html.unescape(re.sub(r"<[^>]+>", "", value or ""))
+    return re.sub(r"\s+", " ", value).strip()[:limit]
+
+def _mediawiki(host, label, query, count):
+    """Wikipedia and its sister sites share one search API."""
+    data = _get_json(f"https://{host}/w/api.php", {
         "action": "query", "list": "search", "srsearch": query,
         "srlimit": count, "srprop": "snippet", "format": "json", "utf8": 1})
     out = []
     for item in ((data or {}).get("query") or {}).get("search", []):
         title = item.get("title") or ""
         if title:
-            snippet = html.unescape(re.sub(r"<[^>]+>", "", item.get("snippet") or ""))
-            out.append({"title": title, "snippet": snippet + "...", "source": "Wikipedia",
-                        "url": "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"))})
+            out.append({"title": title, "source": label,
+                        "snippet": _text(item.get("snippet")) + "...",
+                        "url": f"https://{host}/wiki/" + quote(title.replace(" ", "_"))})
     return out
 
-def _marginalia(query, count=6):
+def _marginalia(query, count=5):
     data = _get_json("https://api2.marginalia-search.com/search",
                      {"query": query, "count": count}, {"API-Key": MARGINALIA_KEY})
     return [{"title": i.get("title") or i["url"], "url": i["url"],
-             "snippet": i.get("description") or "", "source": "Marginalia"}
+             "snippet": _text(i.get("description")), "source": "Marginalia"}
             for i in (data or {}).get("results", []) if _http(i.get("url"))]
 
-def _hackernews(query, count=3):
+_gdelt_last = [0.0]
+
+def _gdelt(query, count=2):
+    """Recent news from around the world. GDELT asks for about one request per 5 seconds."""
+    words = " ".join(re.findall(r"\w+", query))
+    if len(words) < 3 or time.time() - _gdelt_last[0] < 5:
+        return []
+    _gdelt_last[0] = time.time()
+    data = _get_json("https://api.gdeltproject.org/api/v2/doc/doc", {
+        "query": words + " sourcelang:english", "mode": "artlist", "format": "json",
+        "maxrecords": count, "sort": "hybridrel"})
+    return [{"title": _text(a.get("title")), "url": a["url"], "source": "GDELT News",
+             "snippet": f"News from {a.get('domain') or 'the web'}"}
+            for a in (data or {}).get("articles", []) if _http(a.get("url")) and a.get("title")]
+
+def _hackernews(query, count=2):
     data = _get_json("https://hn.algolia.com/api/v1/search",
                      {"query": query, "tags": "story", "hitsPerPage": count})
     out = []
@@ -270,14 +343,27 @@ def _hackernews(query, count=3):
                         "snippet": f"{hit.get('points') or 0} points, {hit.get('num_comments') or 0} comments on Hacker News"})
     return out
 
-def _stackoverflow(query, count=3):
+def _stackoverflow(query, count=2):
     data = _get_json("https://api.stackexchange.com/2.3/search/advanced", {
         "q": query, "site": "stackoverflow", "pagesize": count, "sort": "relevance", "order": "desc"})
-    return [{"title": html.unescape(i.get("title") or ""), "url": i["link"], "source": "Stack Overflow",
+    return [{"title": _text(i.get("title")), "url": i["link"], "source": "Stack Overflow",
              "snippet": f"{i.get('answer_count', 0)} answers, score {i.get('score', 0)}"}
             for i in (data or {}).get("items", []) if _http(i.get("link")) and i.get("title")]
 
-def _openlibrary(query, count=3):
+def _openalex(query, count=2):
+    params = {"search": query, "per_page": count, "select": "id,display_name,doi,publication_year,cited_by_count"}
+    if OPENALEX_MAILTO:
+        params["mailto"] = OPENALEX_MAILTO
+    data = _get_json("https://api.openalex.org/works", params)
+    out = []
+    for w in (data or {}).get("results", []):
+        url = w.get("doi") if _http(w.get("doi")) else w.get("id")
+        if _http(url) and w.get("display_name"):
+            out.append({"title": _text(w["display_name"]), "url": url, "source": "OpenAlex",
+                        "snippet": f"Research paper, {w.get('publication_year') or 'n.d.'}, cited {w.get('cited_by_count') or 0} times"})
+    return out
+
+def _openlibrary(query, count=2):
     data = _get_json("https://openlibrary.org/search.json", {
         "q": query, "limit": count, "fields": "key,title,author_name,first_publish_year"})
     out = []
@@ -289,7 +375,7 @@ def _openlibrary(query, count=3):
                         "snippet": " · ".join(x for x in (f"by {by}" if by else "", str(year) if year else "") if x) or "Book"})
     return out
 
-def _archive(query, count=3):
+def _archive(query, count=2):
     words = " ".join(re.findall(r"\w+", query))
     if not words:
         return []
@@ -297,14 +383,84 @@ def _archive(query, count=3):
         "q": words, "fl[]": ["identifier", "title"], "rows": count, "output": "json", "sort[]": "downloads desc"})
     out = []
     for d in ((data or {}).get("response") or {}).get("docs", []):
-        title = d.get("title")
-        title = title[0] if isinstance(title, list) and title else title
+        title = _text(d.get("title"))
         if d.get("identifier") and title:
             out.append({"title": title, "url": "https://archive.org/details/" + quote(d["identifier"]),
                         "snippet": "Free books, video, audio and web archives on the Internet Archive", "source": "Internet Archive"})
     return out
 
-WEB_SOURCES = (_wikipedia, _marginalia, _hackernews, _stackoverflow, _openlibrary, _archive)
+def _gutenberg(query, count=2):
+    data = _get_json("https://gutendex.com/books", {"search": query})
+    out = []
+    for b in ((data or {}).get("results") or [])[:count]:
+        if b.get("id") and b.get("title"):
+            names = ", ".join(a.get("name", "") for a in (b.get("authors") or [])[:2] if a.get("name"))
+            out.append({"title": _text(b["title"]), "url": f"https://www.gutenberg.org/ebooks/{b['id']}",
+                        "source": "Project Gutenberg",
+                        "snippet": (f"by {names} · " if names else "") + "Free public-domain e-book"})
+    return out
+
+def _europepmc(query, count=2):
+    data = _get_json("https://www.ebi.ac.uk/europepmc/webservices/rest/search", {
+        "query": query, "format": "json", "pageSize": count, "resultType": "lite"})
+    out = []
+    for r in ((data or {}).get("resultList") or {}).get("result", []):
+        if r.get("id") and r.get("source") and r.get("title"):
+            out.append({"title": _text(r["title"]), "source": "Europe PMC",
+                        "url": f"https://europepmc.org/article/{quote(r['source'])}/{quote(r['id'])}",
+                        "snippet": _text(" · ".join(x for x in (r.get("authorString"), r.get("journalTitle"), str(r.get("pubYear") or "")) if x))})
+    return out
+
+def _mdn(query, count=2):
+    data = _get_json("https://developer.mozilla.org/api/v1/search", {"q": query, "locale": "en-US"})
+    return [{"title": _text(d.get("title")), "url": "https://developer.mozilla.org" + d["mdn_url"], "source": "MDN",
+             "snippet": _text(d.get("summary"))}
+            for d in ((data or {}).get("documents") or [])[:count] if str(d.get("mdn_url", "")).startswith("/") and d.get("title")]
+
+def _npm(query, count=2):
+    data = _get_json("https://registry.npmjs.org/-/v1/search", {"text": query, "size": count})
+    out = []
+    for o in (data or {}).get("objects", []):
+        pkg = o.get("package") or {}
+        if pkg.get("name"):
+            out.append({"title": pkg["name"], "url": "https://www.npmjs.com/package/" + quote(pkg["name"], safe="@/"),
+                        "source": "npm", "snippet": _text(pkg.get("description")) or "npm package"})
+    return out
+
+def _nasa(query, count=2):
+    data = _get_json("https://images-api.nasa.gov/search", {"q": query, "media_type": "image,video"})
+    out = []
+    for item in (((data or {}).get("collection") or {}).get("items") or [])[:count]:
+        meta = (item.get("data") or [{}])[0]
+        if meta.get("nasa_id") and meta.get("title"):
+            out.append({"title": _text(meta["title"]), "source": "NASA",
+                        "url": "https://images.nasa.gov/details/" + quote(meta["nasa_id"]),
+                        "snippet": _text(meta.get("description")) or "NASA image and video library"})
+    return out
+
+def _loc(query, count=2):
+    data = _get_json("https://www.loc.gov/search/", {"q": query, "fo": "json", "c": count})
+    out = []
+    for r in ((data or {}).get("results") or [])[:count]:
+        url = (r.get("url") or r.get("id") or "").replace("http://", "https://", 1)
+        if _http(url) and r.get("title"):
+            out.append({"title": _text(r["title"]), "url": url, "source": "Library of Congress",
+                        "snippet": _text(r.get("description")) or "Library of Congress collections"})
+    return out
+
+# Priority order: the first results of each source are interleaved, so the top of the
+# list mixes every source that found something before any source gives a second result.
+WEB_SOURCES = (
+    partial(_mediawiki, "en.wikipedia.org", "Wikipedia", count=3),
+    _marginalia, _gdelt,
+    partial(_mediawiki, "en.wiktionary.org", "Wiktionary", count=2),
+    _hackernews, _stackoverflow, _openalex, _openlibrary, _archive, _gutenberg,
+    partial(_mediawiki, "en.wikibooks.org", "Wikibooks", count=2),
+    partial(_mediawiki, "en.wikivoyage.org", "Wikivoyage", count=2),
+    _europepmc, _mdn, _npm, _nasa, _loc,
+)
+
+MAX_PER_SOURCE = {"Wikipedia": 3, "Marginalia": 5}  # every other source: 2 results
 
 def web_fallback(query):
     key = query.lower()
@@ -313,7 +469,8 @@ def web_fallback(query):
         return hit[1]
     with ThreadPoolExecutor(max_workers=len(WEB_SOURCES)) as pool:
         batches = list(pool.map(lambda fetch: fetch(query), WEB_SOURCES))
-    results = [item for batch in batches for item in batch]
+    batches = [b[:MAX_PER_SOURCE.get(b[0]["source"], 2)] for b in batches if b]  # never trust a source's own limit
+    results = [item for round_ in zip_longest(*batches) for item in round_ if item]
     if results:  # never cache a failure
         if len(_web_cache) > 500:
             _web_cache.clear()
@@ -399,7 +556,7 @@ def search():
     query = request.args.get("q", "").strip()
     local = search_index(query) if query else []
     return render_template_string(
-        PAGE, query=query, results=local, local_count=len(local),
+        PAGE, query=query, results=local, local_count=len(local), first_n=LOCAL_FIRST,
         web_pending=bool(query),
     )
 
