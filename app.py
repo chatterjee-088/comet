@@ -117,7 +117,7 @@ button:hover{background:#ddd}
 <button type="button" id="tr-copy">Copy</button>
 <span class="tr-status" id="tr-status" role="status"></span>
 </div>
-<div class="tr-note">Translations by <a href="https://mymemory.translated.net" target="_blank" rel="noopener noreferrer">MyMemory</a>. Machine translation can be wrong.</div>
+<div class="tr-note">Machine translation can be wrong.</div>
 </section>
 {% if headlines %}
 <section class="news">
@@ -763,11 +763,15 @@ def hub_links(query=""):
     q = quote(query)
     return [{"name": h["name"], "home": h["home"], "search": h["search"].format(q=q)} for h in HUBS]
 
-# Translator. MyMemory is free and keyless (about 5,000 characters/day per IP; setting
-# MYMEMORY_EMAIL raises that to about 50,000/day).
+# Translator. The main engine is Google Translate's free web endpoint (no key, no published
+# daily quota). It is unofficial, so Google could throttle it; MyMemory is the backup
+# (free, but its daily quota is per IP and shared hosts like Render often exhaust it).
+# Setting MYMEMORY_EMAIL raises the backup's limit.
 MYMEMORY_EMAIL = os.environ.get("MYMEMORY_EMAIL", "")
 TR_MAX_CHARS = 1500
-TR_CHUNK = 450  # MyMemory accepts at most ~500 bytes per request
+TR_CHUNK = 1000
+MM_CHUNK = 450  # MyMemory accepts at most ~500 bytes per request
+BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 LANGS = [
     ("en", "English"), ("es", "Spanish"), ("fr", "French"), ("de", "German"), ("it", "Italian"),
     ("pt", "Portuguese"), ("nl", "Dutch"), ("ru", "Russian"), ("uk", "Ukrainian"), ("pl", "Polish"),
@@ -809,24 +813,42 @@ def _split_text(text, limit=TR_CHUNK):
         pieces.append("\n")  # marks the end of a source line
     return pieces[:-1] if pieces else pieces
 
-def _translate_chunk(chunk, src, dst):
-    """Returns (translated, detected_language_or_None). Raises RuntimeError with a friendly message."""
+def _google_chunk(chunk, src, dst):
+    r = requests.get("https://translate.googleapis.com/translate_a/single",
+                     params={"client": "gtx", "sl": src, "tl": dst, "dt": "t", "q": chunk},
+                     headers={"User-Agent": BROWSER_UA}, timeout=8)
+    if r.status_code != 200:
+        raise ValueError(f"google status {r.status_code}")
+    data = r.json()
+    text = "".join(seg[0] for seg in (data[0] or []) if seg and seg[0])
+    if not text:
+        raise ValueError("empty google reply")
+    detected = data[2] if len(data) > 2 and isinstance(data[2], str) else None
+    return text, detected
+
+def _mymemory_chunk(chunk, src, dst):
     params = {"q": chunk, "langpair": f"{'Autodetect' if src == 'auto' else src}|{dst}"}
     if MYMEMORY_EMAIL:
         params["de"] = MYMEMORY_EMAIL
-    try:
-        r = requests.get("https://api.mymemory.translated.net/get", params=params,
-                         headers={"User-Agent": BOT_UA}, timeout=8)
-        data = r.json()
-    except Exception:
-        raise RuntimeError("The translation service did not respond. Try again in a moment.")
+    r = requests.get("https://api.mymemory.translated.net/get", params=params,
+                     headers={"User-Agent": BOT_UA}, timeout=8)
+    data = r.json()
     text = ((data.get("responseData") or {}).get("translatedText")) or ""
-    if "MYMEMORY WARNING" in text.upper():
-        raise RuntimeError("The free daily translation limit has been reached. Try again later.")
-    if str(data.get("responseStatus")) != "200" or not text:
-        raise RuntimeError("That language pair could not be translated.")
-    detected = (data.get("responseData") or {}).get("detectedLanguage")
-    return html.unescape(text), detected
+    if "MYMEMORY WARNING" in text.upper() or str(data.get("responseStatus")) != "200" or not text:
+        raise ValueError("mymemory refused")
+    return html.unescape(text), (data.get("responseData") or {}).get("detectedLanguage")
+
+def _translate_chunk(chunk, src, dst):
+    """Returns (translated, detected_language_or_None). Raises RuntimeError with a friendly message."""
+    try:
+        return _google_chunk(chunk, src, dst)
+    except Exception:
+        pass
+    try:  # backup engine, in pieces small enough for it
+        parts = [_mymemory_chunk(p, src, dst) for p in _split_text(chunk, MM_CHUNK) if p.strip()]
+        return " ".join(t for t, _ in parts), next((d for _, d in parts if d), None)
+    except Exception:
+        raise RuntimeError("The translator is busy right now. Please try again in a moment.")
 
 def translate_text(text, src, dst):
     pieces = _split_text(text)
