@@ -9,7 +9,7 @@ from functools import partial
 from itertools import zip_longest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import feedparser
 import requests
@@ -66,6 +66,23 @@ button:hover{background:#ddd}
 .credits a{color:#999}
 .more{margin:8px 0 25px}
 .more summary{cursor:pointer;color:#555;font-size:13px;margin:0 0 20px}
+.hubs{color:#888;font-size:12px;line-height:1.9;margin:0 0 6px}
+.hubs a{color:#555;margin-right:12px;white-space:nowrap}
+.hubs a:hover{color:#000}
+.home-hubs{width:min(590px,92vw);margin-top:16px;text-align:center}
+.tool{width:min(590px,92vw);margin-top:36px;border:1px solid #ddd;padding:18px 18px 16px}
+.tool h2{font:700 clamp(22px,4vw,28px) Georgia,"Times New Roman",serif;letter-spacing:-1.2px;color:#111;line-height:1.1;margin:0 0 14px}
+.tr-bar{display:flex;gap:8px;align-items:center;margin:0 0 10px}
+.tr-bar select{flex:1;min-width:0;height:34px;border:1px solid #999;background:#fff;color:#222;font-size:13px;padding:0 6px}
+.tr-bar button{height:34px;border:1px solid #999;padding:0 12px}
+.tr-box{width:100%;min-height:96px;resize:vertical;border:1px solid #999;padding:10px 12px;font:15px Arial,Helvetica,sans-serif;color:#111;background:#fff}
+.tr-box:focus{outline:0;border-color:#222;box-shadow:0 0 0 1px #222}
+.tr-out{background:#f7f7f7;margin-top:10px}
+.tr-actions{display:flex;gap:8px;align-items:center;margin-top:10px}
+.tr-actions button{height:34px;border:1px solid #999;padding:0 16px}
+.tr-status{color:#888;font-size:12px;flex:1}
+.tr-note{color:#aaa;font-size:11px;margin-top:10px}
+.tr-note a{color:#aaa}
 @media(max-width:850px){.results{transform:none}.results-header{gap:15px;padding:14px 16px}.small-brand{font-size:25px}.results-header .search-form{width:auto;flex:1}.footer{position:static}}
 @media(max-width:430px){.results-header{flex-wrap:wrap}.results-header .search-form{flex-basis:100%}.brand{letter-spacing:-4px}}
 </style>
@@ -78,6 +95,30 @@ button:hover{background:#ddd}
 <input name="q" type="search" autofocus autocomplete="off" aria-label="Search Comet">
 <button type="submit">Search</button>
 </form>
+<div class="hubs home-hubs">Explore:
+{% for h in hubs %}<a href="{{ h.home }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>{% endfor %}
+</div>
+<section class="tool" id="translator">
+<h2>Translate</h2>
+<div class="tr-bar">
+<select id="tr-from" aria-label="Translate from">
+<option value="auto">Detect language</option>
+{% for code, name in langs %}<option value="{{ code }}">{{ name }}</option>{% endfor %}
+</select>
+<button type="button" id="tr-swap" title="Swap languages" aria-label="Swap languages">&#8644;</button>
+<select id="tr-to" aria-label="Translate to">
+{% for code, name in langs %}<option value="{{ code }}"{% if code == 'es' %} selected{% endif %}>{{ name }}</option>{% endfor %}
+</select>
+</div>
+<textarea class="tr-box" id="tr-in" maxlength="1500" placeholder="Type or paste text to translate" aria-label="Text to translate"></textarea>
+<textarea class="tr-box tr-out" id="tr-out" readonly placeholder="Translation" aria-label="Translation"></textarea>
+<div class="tr-actions">
+<button type="button" id="tr-go">Translate</button>
+<button type="button" id="tr-copy">Copy</button>
+<span class="tr-status" id="tr-status" role="status"></span>
+</div>
+<div class="tr-note">Translations by <a href="https://mymemory.translated.net" target="_blank" rel="noopener noreferrer">MyMemory</a>. Machine translation can be wrong.</div>
+</section>
 {% if headlines %}
 <section class="news">
 <h2>Top headlines</h2>
@@ -89,6 +130,46 @@ button:hover{background:#ddd}
 </section>
 {% endif %}
 </main>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var from = $("tr-from"), to = $("tr-to"), input = $("tr-in"), out = $("tr-out"),
+      status = $("tr-status"), go = $("tr-go"), busy = false;
+  function run() {
+    var text = input.value.trim();
+    if (!text || busy) { if (!text) { out.value = ""; status.textContent = ""; } return; }
+    busy = true; go.disabled = true; status.textContent = "Translating...";
+    fetch("/api/translate", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({text: text, from: from.value, to: to.value})
+    })
+      .then(function (r) { return r.json().then(function (d) { return {ok: r.ok, d: d}; }); })
+      .then(function (x) {
+        if (!x.ok || x.d.error) { out.value = ""; status.textContent = x.d.error || "Translation failed."; return; }
+        out.value = x.d.translation;
+        status.textContent = x.d.detected ? "Detected: " + x.d.detected : "";
+      })
+      .catch(function () { status.textContent = "Could not reach the translator. Try again."; })
+      .then(function () { busy = false; go.disabled = false; });
+  }
+  go.addEventListener("click", run);
+  input.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); }
+  });
+  $("tr-swap").addEventListener("click", function () {
+    var newTo = from.value === "auto" ? "en" : from.value;
+    from.value = to.value; to.value = newTo;
+    if (out.value) { input.value = out.value; out.value = ""; run(); }
+  });
+  $("tr-copy").addEventListener("click", function () {
+    if (!out.value) return;
+    var done = function () { status.textContent = "Copied."; };
+    if (navigator.clipboard) { navigator.clipboard.writeText(out.value).then(done, function () { out.select(); document.execCommand("copy"); done(); }); }
+    else { out.select(); document.execCommand("copy"); done(); }
+  });
+})();
+</script>
 <footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
 {% else %}
 <header class="results-header">
@@ -99,6 +180,9 @@ button:hover{background:#ddd}
 </form>
 </header>
 <main class="results">
+<div class="hubs">Also search on:
+{% for h in hubs %}{% if h.search %}<a href="{{ h.search }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>{% endif %}{% endfor %}
+</div>
 {% for item in results[:first_n] %}
 <article class="result">
 <a class="result-title" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
@@ -255,6 +339,7 @@ def search_index(query):
 #   OPENALEX_MAILTO   your email, puts OpenAlex requests in its faster "polite pool"
 MARGINALIA_KEY = os.environ.get("MARGINALIA_KEY", "public")
 OPENALEX_MAILTO = os.environ.get("OPENALEX_MAILTO", "")
+SMITHSONIAN_KEY = os.environ.get("SMITHSONIAN_KEY", "")  # free from api.data.gov; Smithsonian is skipped without it
 BOT_UA = "CometSearch/1.0 (https://comet-qrmb.onrender.com)"  # Wikimedia and Open Library ask for a descriptive User-Agent
 WEB_TTL = 1800  # seconds to cache a query's web results (saves the free APIs' quotas)
 _web_cache = {}
@@ -276,11 +361,24 @@ CREDITS = {
     "npm": ("https://www.npmjs.com", ""),
     "NASA": ("https://images.nasa.gov", ""),
     "Library of Congress": ("https://www.loc.gov", ""),
+    "Fandom": ("https://www.fandom.com", "CC BY-SA"),
+    "NASA Technical Reports": ("https://ntrs.nasa.gov", ""),
+    "arXiv": ("https://arxiv.org", ""),
+    "Wikiquote": ("https://www.wikiquote.org", "CC BY-SA 4.0"),
+    "Wikisource": ("https://wikisource.org", "CC BY-SA 4.0"),
+    "Wikiversity": ("https://www.wikiversity.org", "CC BY-SA 4.0"),
+    "Wikinews": ("https://www.wikinews.org", "CC BY 2.5"),
+    "Crossref": ("https://www.crossref.org", ""),
+    "GitHub": ("https://github.com", ""),
+    "Wikidata": ("https://www.wikidata.org", "CC0"),
+    "Art Institute of Chicago": ("https://www.artic.edu", "CC0"),
+    "Data.gov": ("https://data.gov", ""),
+    "Smithsonian": ("https://www.si.edu", "CC0"),
 }
 
-def _get_json(url, params, headers=None):
+def _get_json(url, params, headers=None, timeout=4):
     try:
-        r = requests.get(url, params=params, headers={"User-Agent": BOT_UA, **(headers or {})}, timeout=4)
+        r = requests.get(url, params=params, headers={"User-Agent": BOT_UA, **(headers or {})}, timeout=timeout)
         return r.json() if r.status_code == 200 else None
     except Exception:
         return None
@@ -449,16 +547,132 @@ def _loc(query, count=2):
                         "snippet": _text(r.get("description")) or "Library of Congress collections"})
     return out
 
+def _fandom(query, count=2):
+    """Fandom: find the best-matching wiki, then search for articles inside it."""
+    data = _get_json("https://community.fandom.com/api/v1/Search/CrossWiki",
+                     {"query": query, "lang": "en", "limit": 3, "expand": 1}, timeout=3)
+    wikis = []
+    for w in (data or {}).get("items", []):
+        url = w.get("url") or ""
+        host = (urlparse(url).hostname or "") if _http(url) else ""
+        if host.endswith(".fandom.com") and (w.get("name") or w.get("title")):
+            wikis.append((w, host))
+    if not wikis:
+        return []
+    top, host = wikis[0]
+    out = [{"title": _text(top.get("name") or top.get("title")) + " (Fandom wiki)",
+            "url": f"https://{host}/", "source": "Fandom",
+            "snippet": _text(top.get("desc") or top.get("headline")) or "Community wiki on Fandom"}]
+    found = _get_json(f"https://{host}/api.php", {
+        "action": "query", "list": "search", "srsearch": query, "srlimit": count,
+        "srprop": "snippet", "format": "json", "utf8": 1}, timeout=3)
+    for item in ((found or {}).get("query") or {}).get("search", []):
+        title = item.get("title") or ""
+        if title:
+            out.append({"title": title, "source": "Fandom",
+                        "snippet": _text(item.get("snippet")) + "...",
+                        "url": f"https://{host}/wiki/" + quote(title.replace(" ", "_"))})
+    return out
+
+def _ntrs(query, count=2):
+    """NASA Technical Reports Server: NASA's own papers and reports."""
+    data = _get_json("https://ntrs.nasa.gov/api/citations/search", {"q": query, "page.size": count})
+    out = []
+    for r in (data or {}).get("results", []):
+        if r.get("id") and r.get("title"):
+            out.append({"title": _text(r["title"]), "source": "NASA Technical Reports",
+                        "url": f"https://ntrs.nasa.gov/citations/{quote(str(r['id']))}",
+                        "snippet": _text(r.get("abstract")) or "NASA technical report"})
+    return out
+
+def _arxiv(query, count=2):
+    words = re.findall(r"\w+", query)[:8]
+    if not words:
+        return []
+    try:
+        r = requests.get("https://export.arxiv.org/api/query", timeout=4, headers={"User-Agent": BOT_UA},
+                         params={"search_query": "all:" + " AND all:".join(words), "max_results": count})
+        entries = feedparser.parse(r.content).entries if r.status_code == 200 else []
+    except Exception:
+        return []
+    return [{"title": _text(e.get("title")), "url": e["link"], "source": "arXiv",
+             "snippet": _text(e.get("summary"))}
+            for e in entries[:count] if _http(e.get("link")) and e.get("title")]
+
+def _crossref(query, count=2):
+    data = _get_json("https://api.crossref.org/works", {
+        "query": query, "rows": count, "select": "title,URL,container-title,issued"})
+    out = []
+    for w in ((data or {}).get("message") or {}).get("items", []):
+        title = _text(w.get("title"))
+        if title and _http(w.get("URL")):
+            year = (((w.get("issued") or {}).get("date-parts") or [[None]])[0] or [None])[0]
+            journal = _text(w.get("container-title"))
+            out.append({"title": title, "url": w["URL"], "source": "Crossref",
+                        "snippet": " · ".join(x for x in (journal, str(year) if year else "") if x) or "Scholarly work"})
+    return out
+
+def _github(query, count=2):
+    data = _get_json("https://api.github.com/search/repositories",
+                     {"q": query, "per_page": count, "sort": "stars"},
+                     {"Accept": "application/vnd.github+json"})
+    return [{"title": r["full_name"], "url": r["html_url"], "source": "GitHub",
+             "snippet": (_text(r.get("description")) + " · " if r.get("description") else "") + f"{r.get('stargazers_count', 0)} stars"}
+            for r in (data or {}).get("items", []) if r.get("full_name") and _http(r.get("html_url"))]
+
+def _wikidata(query, count=2):
+    data = _get_json("https://www.wikidata.org/w/api.php", {
+        "action": "wbsearchentities", "search": query, "language": "en",
+        "limit": count, "format": "json", "uselang": "en"})
+    return [{"title": _text(e.get("label")), "source": "Wikidata",
+             "url": "https://www.wikidata.org/wiki/" + quote(e["id"]),
+             "snippet": _text(e.get("description")) or "Wikidata item"}
+            for e in (data or {}).get("search", []) if e.get("id") and e.get("label")]
+
+def _artic(query, count=2):
+    data = _get_json("https://api.artic.edu/api/v1/artworks/search", {
+        "q": query, "limit": count, "fields": "id,title,artist_display,date_display"})
+    return [{"title": _text(a.get("title")), "source": "Art Institute of Chicago",
+             "url": f"https://www.artic.edu/artworks/{a['id']}",
+             "snippet": _text(a.get("artist_display")) or "Artwork in the Art Institute of Chicago collection"}
+            for a in (data or {}).get("data", []) if a.get("id") and a.get("title")]
+
+def _datagov(query, count=2):
+    data = _get_json("https://catalog.data.gov/api/3/action/package_search", {"q": query, "rows": count})
+    return [{"title": _text(d.get("title")), "source": "Data.gov",
+             "url": "https://catalog.data.gov/dataset/" + quote(d["name"]),
+             "snippet": _text(d.get("notes")) or "U.S. government dataset"}
+            for d in ((data or {}).get("result") or {}).get("results", []) if d.get("name") and d.get("title")]
+
+def _smithsonian(query, count=2):
+    if not SMITHSONIAN_KEY:
+        return []
+    data = _get_json("https://api.si.edu/openaccess/api/v1.0/search",
+                     {"q": query, "rows": count, "api_key": SMITHSONIAN_KEY})
+    out = []
+    for row in ((data or {}).get("response") or {}).get("rows", []):
+        link = (((row.get("content") or {}).get("descriptiveNonRepeating") or {}).get("record_link"))
+        if row.get("title") and _http(link):
+            out.append({"title": _text(row["title"]), "url": link, "source": "Smithsonian",
+                        "snippet": "Smithsonian Open Access collection"})
+    return out
+
 # Priority order: the first results of each source are interleaved, so the top of the
 # list mixes every source that found something before any source gives a second result.
 WEB_SOURCES = (
     partial(_mediawiki, "en.wikipedia.org", "Wikipedia", count=3),
+    _fandom, _nasa, _ntrs,
     _marginalia, _gdelt,
     partial(_mediawiki, "en.wiktionary.org", "Wiktionary", count=2),
     _hackernews, _stackoverflow, _openalex, _openlibrary, _archive, _gutenberg,
     partial(_mediawiki, "en.wikibooks.org", "Wikibooks", count=2),
     partial(_mediawiki, "en.wikivoyage.org", "Wikivoyage", count=2),
-    _europepmc, _mdn, _npm, _nasa, _loc,
+    _europepmc, _arxiv, _mdn, _npm, _loc,
+    partial(_mediawiki, "en.wikiquote.org", "Wikiquote", count=2),
+    partial(_mediawiki, "en.wikisource.org", "Wikisource", count=2),
+    partial(_mediawiki, "en.wikiversity.org", "Wikiversity", count=2),
+    partial(_mediawiki, "en.wikinews.org", "Wikinews", count=2),
+    _crossref, _github, _wikidata, _artic, _datagov, _smithsonian,
 )
 
 MAX_PER_SOURCE = {"Wikipedia": 3, "Marginalia": 5}  # every other source: 2 results
@@ -480,14 +694,15 @@ def web_fallback(query):
 
 _hits = {}
 
-def rate_limited(limit=20, window=60):
-    """At most `limit` web lookups per visitor per minute, to protect the free APIs' quotas."""
+def rate_limited(limit=20, window=60, bucket="web"):
+    """At most `limit` lookups per visitor per window, to protect the free APIs' quotas."""
     ip = request.headers.get("X-Forwarded-For", request.remote_addr or "?").split(",")[0].strip()
+    key = (bucket, ip)
     now = time.time()
     if len(_hits) > 5000:
         _hits.clear()
-    recent = [t for t in _hits.get(ip, []) if now - t < window] + [now]
-    _hits[ip] = recent
+    recent = [t for t in _hits.get(key, []) if now - t < window] + [now]
+    _hits[key] = recent
     return len(recent) > limit
 
 # Home page headlines. Feeds are listed in priority order; each feed's first
@@ -530,9 +745,138 @@ def top_headlines():
                 _news["ts"] = time.time() - NEWS_TTL + 60
         return list(_news["items"])
 
+# Major resource hubs. "home" is shown on the home page. "search" is a link to the hub's own
+# search page for the visitor's query; it is a plain outbound link, so nothing is scraped.
+# Britannica has no public API and its terms don't allow scraping, so it is link-only.
+HUBS = [
+    {"name": "Wikipedia", "home": "https://www.wikipedia.org", "search": "https://en.wikipedia.org/w/index.php?search={q}"},
+    {"name": "Britannica", "home": "https://www.britannica.com", "search": "https://www.britannica.com/search?query={q}"},
+    {"name": "Fandom", "home": "https://www.fandom.com", "search": "https://www.fandom.com/search?q={q}"},
+    {"name": "NASA", "home": "https://www.nasa.gov", "search": "https://search.nasa.gov/search?query={q}"},
+    {"name": "Smithsonian", "home": "https://www.si.edu", "search": "https://www.si.edu/search?edan_q={q}"},
+    {"name": "Library of Congress", "home": "https://www.loc.gov", "search": "https://www.loc.gov/search/?q={q}"},
+    {"name": "Khan Academy", "home": "https://www.khanacademy.org", "search": "https://www.khanacademy.org/search?page_search_query={q}"},
+    {"name": "Internet Archive", "home": "https://archive.org", "search": "https://archive.org/search?query={q}"},
+]
+
+def hub_links(query=""):
+    q = quote(query)
+    return [{"name": h["name"], "home": h["home"], "search": h["search"].format(q=q)} for h in HUBS]
+
+# Translator. MyMemory is free and keyless (about 5,000 characters/day per IP; setting
+# MYMEMORY_EMAIL raises that to about 50,000/day).
+MYMEMORY_EMAIL = os.environ.get("MYMEMORY_EMAIL", "")
+TR_MAX_CHARS = 1500
+TR_CHUNK = 450  # MyMemory accepts at most ~500 bytes per request
+LANGS = [
+    ("en", "English"), ("es", "Spanish"), ("fr", "French"), ("de", "German"), ("it", "Italian"),
+    ("pt", "Portuguese"), ("nl", "Dutch"), ("ru", "Russian"), ("uk", "Ukrainian"), ("pl", "Polish"),
+    ("tr", "Turkish"), ("ar", "Arabic"), ("he", "Hebrew"), ("fa", "Persian"),
+    ("hi", "Hindi"), ("bn", "Bengali"), ("ur", "Urdu"), ("ta", "Tamil"), ("te", "Telugu"),
+    ("mr", "Marathi"), ("gu", "Gujarati"), ("pa", "Punjabi"), ("ne", "Nepali"),
+    ("zh-CN", "Chinese (Simplified)"), ("zh-TW", "Chinese (Traditional)"), ("ja", "Japanese"),
+    ("ko", "Korean"), ("th", "Thai"), ("vi", "Vietnamese"), ("id", "Indonesian"), ("ms", "Malay"),
+    ("sv", "Swedish"), ("da", "Danish"), ("no", "Norwegian"), ("fi", "Finnish"), ("el", "Greek"),
+    ("cs", "Czech"), ("ro", "Romanian"), ("hu", "Hungarian"), ("sw", "Swahili"),
+]
+LANG_CODES = {code for code, _ in LANGS}
+LANG_NAMES = dict(LANGS)
+
+def _split_text(text, limit=TR_CHUNK):
+    """Break text into pieces of at most `limit` characters: by line, then sentence, then hard cut."""
+    pieces = []
+    for line in text.split("\n"):
+        if not line.strip():
+            pieces.append("\n")
+            continue
+        current = ""
+        for sentence in re.split(r"(?<=[.!?。！？])\s+", line.strip()):
+            while len(sentence) > limit:
+                cut = sentence.rfind(" ", 0, limit)
+                cut = cut if cut > 0 else limit
+                if current:
+                    pieces.append(current)
+                    current = ""
+                pieces.append(sentence[:cut])
+                sentence = sentence[cut:].lstrip()
+            if current and len(current) + 1 + len(sentence) > limit:
+                pieces.append(current)
+                current = sentence
+            else:
+                current = f"{current} {sentence}".strip()
+        if current:
+            pieces.append(current)
+        pieces.append("\n")  # marks the end of a source line
+    return pieces[:-1] if pieces else pieces
+
+def _translate_chunk(chunk, src, dst):
+    """Returns (translated, detected_language_or_None). Raises RuntimeError with a friendly message."""
+    params = {"q": chunk, "langpair": f"{'Autodetect' if src == 'auto' else src}|{dst}"}
+    if MYMEMORY_EMAIL:
+        params["de"] = MYMEMORY_EMAIL
+    try:
+        r = requests.get("https://api.mymemory.translated.net/get", params=params,
+                         headers={"User-Agent": BOT_UA}, timeout=8)
+        data = r.json()
+    except Exception:
+        raise RuntimeError("The translation service did not respond. Try again in a moment.")
+    text = ((data.get("responseData") or {}).get("translatedText")) or ""
+    if "MYMEMORY WARNING" in text.upper():
+        raise RuntimeError("The free daily translation limit has been reached. Try again later.")
+    if str(data.get("responseStatus")) != "200" or not text:
+        raise RuntimeError("That language pair could not be translated.")
+    detected = (data.get("responseData") or {}).get("detectedLanguage")
+    return html.unescape(text), detected
+
+def translate_text(text, src, dst):
+    pieces = _split_text(text)
+    jobs = [p for p in pieces if p not in ("", "\n")]
+    if len(jobs) > 8:
+        raise RuntimeError("That text is too long. Translate a shorter passage.")
+    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
+        done = list(pool.map(lambda p: _translate_chunk(p, src, dst), jobs))
+    results = iter(done)
+    out, detected, last_was_text = [], None, False
+    for p in pieces:
+        if p == "\n":
+            out.append("\n")
+            last_was_text = False
+        elif p == "":
+            continue
+        else:
+            t, d = next(results)
+            detected = detected or d
+            out.append((" " if last_was_text else "") + t)
+            last_was_text = True
+    return "".join(out).strip(), detected
+
+@app.post("/api/translate")
+def api_translate():
+    body = request.get_json(silent=True) or {}
+    text = str(body.get("text") or "").strip()
+    src, dst = str(body.get("from") or "auto"), str(body.get("to") or "")
+    if not text:
+        return {"error": "Enter some text to translate."}, 400
+    if len(text) > TR_MAX_CHARS:
+        return {"error": f"Please keep it under {TR_MAX_CHARS} characters."}, 400
+    if dst not in LANG_CODES or (src != "auto" and src not in LANG_CODES):
+        return {"error": "Choose a supported language."}, 400
+    if rate_limited(limit=30, window=60, bucket="translate"):
+        return {"error": "Too many translations. Wait a minute and try again."}, 429
+    if src == dst:
+        return {"translation": text, "detected": None}
+    try:
+        translation, detected = translate_text(text, src, dst)
+    except RuntimeError as error:
+        return {"error": str(error)}, 502
+    code = (detected or "").split("-")[0].lower()
+    name = next((n for c, n in LANGS if c.lower() == (detected or "").lower() or c.lower() == code), None)
+    return {"translation": translation, "detected": name or (detected or None)}
+
 @app.get("/")
 def home():
-    return render_template_string(PAGE, query="", results=[], headlines=top_headlines())
+    return render_template_string(PAGE, query="", results=[], headlines=top_headlines(),
+                                  hubs=hub_links(), langs=LANGS)
 
 @app.get("/bot")
 def bot_info():
@@ -558,7 +902,7 @@ def search():
     local = search_index(query) if (query and SHOW_INDEX) else []
     return render_template_string(
         PAGE, query=query, results=local, local_count=len(local), first_n=LOCAL_FIRST,
-        web_pending=bool(query),
+        web_pending=bool(query), hubs=hub_links(query), langs=LANGS,
     )
 
 @app.get("/api/web")
