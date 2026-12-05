@@ -61,6 +61,8 @@ button:hover{background:#ddd}
 .hubs{color:#888;font-size:12px;line-height:1.9;margin:0 0 6px}
 .hubs a{color:#555;margin-right:12px;white-space:nowrap}
 .hubs a:hover{color:#000}
+.hub-row{margin:0 0 6px}
+.hub-label{color:#aaa;margin-right:10px;font-size:10px;text-transform:uppercase;letter-spacing:1px}
 .home-hubs{width:min(590px,92vw);margin-top:16px;text-align:center}
 .tool{width:min(590px,92vw);margin-top:36px;border:1px solid #ddd;padding:18px 18px 16px}
 .tool h2{font:700 clamp(22px,4vw,28px) Georgia,"Times New Roman",serif;letter-spacing:-1.2px;color:#111;line-height:1.1;margin:0 0 14px}
@@ -130,8 +132,10 @@ PAGE = r"""
 <input name="q" type="search" autofocus autocomplete="off" aria-label="Search Comet">
 <button type="submit">Search</button>
 </form>
-<div class="hubs home-hubs">Explore:
-{% for h in hubs %}<a href="{{ h.home }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>
+<div class="hubs home-hubs">
+{% for g in hubs %}<div class="hub-row"><span class="hub-label">{{ g.label }}</span>
+{% for h in g.links %}<a href="{{ h.home }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>
+{% endfor %}</div>
 {% endfor %}
 </div>
 <a class="tr-link" href="/translate">Comet Translate &gt;</a>
@@ -156,9 +160,12 @@ PAGE = r"""
 </form>
 </header>
 <main class="results">
-<div class="hubs">Also search on:
-{% for h in hubs %}{% if h.search %}<a href="{{ h.search }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>
-{% endif %}{% endfor %}
+<div class="hubs">
+<div class="hub-row"><span class="hub-label">Also search on</span></div>
+{% for g in hubs %}<div class="hub-row"><span class="hub-label">{{ g.label }}</span>
+{% for h in g.links %}<a href="{{ h.search }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>
+{% endfor %}</div>
+{% endfor %}
 </div>
 {% for item in results[:first_n] %}
 <article class="result">
@@ -488,6 +495,7 @@ def search_index(query):
 #   OPENALEX_MAILTO   your email, puts OpenAlex requests in its faster "polite pool"
 MARGINALIA_KEY = os.environ.get("MARGINALIA_KEY", "public")
 OPENALEX_MAILTO = os.environ.get("OPENALEX_MAILTO", "")
+YOUTUBE_KEY = os.environ.get("YOUTUBE_API_KEY", "")  # free from Google Cloud (YouTube Data API v3); YouTube is skipped without it
 SMITHSONIAN_KEY = os.environ.get("SMITHSONIAN_KEY", "")  # free from api.data.gov; Smithsonian is skipped without it
 BOT_UA = "CometSearch/1.0 (https://comet-qrmb.onrender.com)"  # Wikimedia and Open Library ask for a descriptive User-Agent
 WEB_TTL = 1800  # seconds to cache a query's web results (saves the free APIs' quotas)
@@ -523,6 +531,8 @@ CREDITS = {
     "Art Institute of Chicago": ("https://www.artic.edu", "CC0"),
     "Data.gov": ("https://data.gov", ""),
     "Smithsonian": ("https://www.si.edu", "CC0"),
+    "Reddit": ("https://www.reddit.com", ""),
+    "YouTube": ("https://www.youtube.com", ""),
 }
 
 def _get_json(url, params, headers=None, timeout=4):
@@ -806,6 +816,39 @@ def _smithsonian(query, count=2):
                         "snippet": "Smithsonian Open Access collection"})
     return out
 
+def _reddit(query, count=2):
+    """Reddit's public search. Best effort: Reddit sometimes refuses cloud servers, and then this stays empty."""
+    data = _get_json("https://www.reddit.com/search.json",
+                     {"q": query, "limit": count * 3, "sort": "relevance", "raw_json": 1}, timeout=3)
+    out = []
+    for child in ((data or {}).get("data") or {}).get("children", []):
+        d = child.get("data") or {}
+        if d.get("title") and d.get("permalink") and not d.get("over_18"):
+            body = _text(d.get("selftext"))[:200]
+            out.append({"title": _text(d["title"]), "source": "Reddit",
+                        "url": "https://www.reddit.com" + d["permalink"],
+                        "snippet": f"r/{d.get('subreddit', '')} · {d.get('score', 0)} points · {d.get('num_comments', 0)} comments"
+                                   + (" · " + body if body else "")})
+        if len(out) >= count:
+            break
+    return out
+
+def _youtube(query, count=2):
+    if not YOUTUBE_KEY:
+        return []
+    data = _get_json("https://www.googleapis.com/youtube/v3/search", {
+        "part": "snippet", "type": "video", "maxResults": count, "safeSearch": "moderate",
+        "q": query, "key": YOUTUBE_KEY})
+    out = []
+    for item in (data or {}).get("items", []):
+        vid, sn = (item.get("id") or {}).get("videoId"), item.get("snippet") or {}
+        if vid and sn.get("title"):
+            channel = _text(sn.get("channelTitle"))
+            out.append({"title": _text(sn["title"]), "source": "YouTube",
+                        "url": "https://www.youtube.com/watch?v=" + quote(vid),
+                        "snippet": (channel + " · " if channel else "") + (_text(sn.get("description")) or "Video")})
+    return out
+
 # Priority order: the first results of each source are interleaved, so the top of the
 # list mixes every source that found something before any source gives a second result.
 WEB_SOURCES = (
@@ -821,7 +864,7 @@ WEB_SOURCES = (
     partial(_mediawiki, "en.wikisource.org", "Wikisource", count=2),
     partial(_mediawiki, "en.wikiversity.org", "Wikiversity", count=2),
     partial(_mediawiki, "en.wikinews.org", "Wikinews", count=2),
-    _crossref, _github, _wikidata, _artic, _datagov, _smithsonian,
+    _crossref, _github, _reddit, _youtube, _wikidata, _artic, _datagov, _smithsonian,
 )
 
 MAX_PER_SOURCE = {"Wikipedia": 3, "Marginalia": 5}  # every other source: 2 results
@@ -897,20 +940,52 @@ def top_headlines():
 # Major resource hubs. "home" is shown on the home page. "search" is a link to the hub's own
 # search page for the visitor's query; it is a plain outbound link, so nothing is scraped.
 # Britannica has no public API and its terms don't allow scraping, so it is link-only.
+# {q} = the visitor's query, URL-encoded. {tag} = the query as one lowercase word (for hashtag pages).
+# Links only: Comet never scrapes these sites. Most have no public search API, and their terms forbid it.
 HUBS = [
-    {"name": "Wikipedia", "home": "https://www.wikipedia.org", "search": "https://en.wikipedia.org/w/index.php?search={q}"},
-    {"name": "Britannica", "home": "https://www.britannica.com", "search": "https://www.britannica.com/search?query={q}"},
-    {"name": "Fandom", "home": "https://www.fandom.com", "search": "https://www.fandom.com/search?q={q}"},
-    {"name": "NASA", "home": "https://www.nasa.gov", "search": "https://search.nasa.gov/search?query={q}"},
-    {"name": "Smithsonian", "home": "https://www.si.edu", "search": "https://www.si.edu/search?edan_q={q}"},
-    {"name": "Library of Congress", "home": "https://www.loc.gov", "search": "https://www.loc.gov/search/?q={q}"},
-    {"name": "Khan Academy", "home": "https://www.khanacademy.org", "search": "https://www.khanacademy.org/search?page_search_query={q}"},
-    {"name": "Internet Archive", "home": "https://archive.org", "search": "https://archive.org/search?query={q}"},
+    ("Reference", [
+        ("Wikipedia", "https://www.wikipedia.org", "https://en.wikipedia.org/w/index.php?search={q}"),
+        ("Britannica", "https://www.britannica.com", "https://www.britannica.com/search?query={q}"),
+        ("Fandom", "https://www.fandom.com", "https://www.fandom.com/search?q={q}"),
+        ("NASA", "https://www.nasa.gov", "https://search.nasa.gov/search?query={q}"),
+        ("Smithsonian", "https://www.si.edu", "https://www.si.edu/search?edan_q={q}"),
+        ("Library of Congress", "https://www.loc.gov", "https://www.loc.gov/search/?q={q}"),
+        ("Khan Academy", "https://www.khanacademy.org", "https://www.khanacademy.org/search?page_search_query={q}"),
+        ("Internet Archive", "https://archive.org", "https://archive.org/search?query={q}"),
+    ]),
+    ("Social and video", [
+        ("Reddit", "https://www.reddit.com", "https://www.reddit.com/search/?q={q}"),
+        ("Quora", "https://www.quora.com", "https://www.quora.com/search?q={q}"),
+        ("YouTube", "https://www.youtube.com", "https://www.youtube.com/results?search_query={q}"),
+        ("X", "https://x.com", "https://x.com/search?q={q}"),
+        ("Instagram", "https://www.instagram.com", "https://www.instagram.com/explore/tags/{tag}/"),
+        ("Facebook", "https://www.facebook.com", "https://www.facebook.com/search/top?q={q}"),
+        ("TikTok", "https://www.tiktok.com", "https://www.tiktok.com/search?q={q}"),
+        ("Discord", "https://discord.com", "https://disboard.org/search?keyword={q}"),
+        ("Pinterest", "https://www.pinterest.com", "https://www.pinterest.com/search/pins/?q={q}"),
+        ("Twitch", "https://www.twitch.tv", "https://www.twitch.tv/search?term={q}"),
+        ("LinkedIn", "https://www.linkedin.com", "https://www.linkedin.com/search/results/all/?keywords={q}"),
+    ]),
+    ("Developers", [
+        ("GitHub", "https://github.com", "https://github.com/search?q={q}"),
+        ("Stack Overflow", "https://stackoverflow.com", "https://stackoverflow.com/search?q={q}"),
+        ("Hacker News", "https://news.ycombinator.com", "https://hn.algolia.com/?q={q}"),
+        ("Medium", "https://medium.com", "https://medium.com/search?q={q}"),
+    ]),
 ]
 
 def hub_links(query=""):
     q = quote(query)
-    return [{"name": h["name"], "home": h["home"], "search": h["search"].format(q=q)} for h in HUBS]
+    tag = quote(re.sub(r"\W+", "", query.lower()))
+    groups = []
+    for label, hubs in HUBS:
+        links = []
+        for name, home, search in hubs:
+            # Discord has no search page of its own; its search link goes to the Disboard server list.
+            url = search.format(q=q, tag=tag) if (tag or "{tag}" not in search) else home
+            links.append({"name": name, "home": home, "search": url})
+        groups.append({"label": label, "links": links})
+    return groups
 
 # Translator. The main engine is Google Translate's free web endpoint (no key, no published
 # daily quota). It is unofficial, so Google could throttle it; MyMemory is the backup
