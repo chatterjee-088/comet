@@ -21,15 +21,7 @@ LOCAL_FIRST = 2  # Comet's own results shown before the wider web; the rest are 
 DB = Path(os.environ.get("COMET_DB", Path(__file__).with_name("comet.db")))
 app = Flask(__name__)
 
-PAGE = r"""
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% if query %}{{ query }} — {% endif %}Comet</title>
-<style>
-*{box-sizing:border-box}
+STYLE = r"""*{box-sizing:border-box}
 body{margin:0;background:#fff;color:#292929;font:15px Arial,Helvetica,sans-serif}
 .home{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:28px 20px 12vh}
 .brand{font:700 clamp(58px,11vw,88px) Georgia,"Times New Roman",serif;letter-spacing:-6px;color:#111;line-height:1;margin:0 0 34px}
@@ -73,18 +65,61 @@ button:hover{background:#ddd}
 .tool{width:min(590px,92vw);margin-top:36px;border:1px solid #ddd;padding:18px 18px 16px}
 .tool h2{font:700 clamp(22px,4vw,28px) Georgia,"Times New Roman",serif;letter-spacing:-1.2px;color:#111;line-height:1.1;margin:0 0 14px}
 .tr-bar{display:flex;gap:8px;align-items:center;margin:0 0 10px}
-.tr-bar select{flex:1;min-width:0;height:34px;border:1px solid #999;background:#fff;color:#222;font-size:13px;padding:0 6px}
-.tr-bar button{height:34px;border:1px solid #999;padding:0 12px}
-.tr-box{width:100%;min-height:96px;resize:vertical;border:1px solid #999;padding:10px 12px;font:15px Arial,Helvetica,sans-serif;color:#111;background:#fff}
+.tr-bar select{flex:1;min-width:0;height:38px;border:1px solid #999;background:#fff;color:#222;font-size:16px;padding:0 6px;text-overflow:ellipsis}
+.tr-bar button{height:38px;border:1px solid #999;padding:0 12px;font-size:16px}
+.tr-box{width:100%;min-height:96px;resize:vertical;border:1px solid #999;padding:10px 12px;font:16px Arial,Helvetica,sans-serif;color:#111;background:#fff}
 .tr-box:focus{outline:0;border-color:#222;box-shadow:0 0 0 1px #222}
 .tr-out{background:#f7f7f7;margin-top:10px}
 .tr-actions{display:flex;gap:8px;align-items:center;margin-top:10px}
-.tr-actions button{height:34px;border:1px solid #999;padding:0 16px}
+.tr-actions button{height:38px;border:1px solid #999;padding:0 16px}
 .tr-status{color:#888;font-size:12px;flex:1}
 .tr-note{color:#aaa;font-size:11px;margin-top:10px}
 .tr-note a{color:#aaa}
 @media(max-width:850px){.results{transform:none}.results-header{gap:15px;padding:14px 16px}.small-brand{font-size:25px}.results-header .search-form{width:auto;flex:1}.footer{position:static}}
 @media(max-width:430px){.results-header{flex-wrap:wrap}.results-header .search-form{flex-basis:100%}.brand{letter-spacing:-4px}}
+@media(max-width:600px){
+html{-webkit-text-size-adjust:100%}
+.home{min-height:0;justify-content:flex-start;padding:22px 14px 28px}
+.brand{margin:6px 0 22px}
+.search-form{width:100%;height:48px}
+.search-form,.results-header .search-form{min-width:0}
+.search-form input,.results-header input{font-size:16px;width:0}
+.search-form button{padding:0 18px;font-size:14px}
+.home-hubs,.news,.tool{width:100%}
+.home-hubs{margin-top:14px}
+.tool{margin-top:26px;padding:14px 12px}
+.tr-bar{gap:6px}
+.tr-bar select,.tr-bar button{height:44px}
+.tr-box{min-height:120px}
+.tr-actions{flex-wrap:wrap}
+.tr-actions button{flex:1;height:44px}
+.tr-status{flex-basis:100%;order:3;line-height:1.4;overflow-wrap:anywhere}
+.news{margin-top:28px}
+.headlines a{display:inline-block;padding:2px 0}
+.results{width:calc(100% - 32px);margin:18px auto 40px}
+.result-title{font-size:17px}
+.result-url{font-size:11px}
+.footer{padding:12px 14px calc(12px + env(safe-area-inset-bottom,0px))}
+}
+.tr-link{display:inline-block;margin-top:22px;background:#111;color:#fff;text-decoration:none;font-size:14px;letter-spacing:.4px;padding:14px 24px;border:1px solid #111}
+.tr-link:hover{background:#333;border-color:#333}
+.tr-link:focus-visible{outline:2px solid #111;outline-offset:3px}
+.tool.page{border:0;padding:0;margin-top:0;width:min(640px,92vw)}
+.tool.page .tr-box{min-height:140px}
+.back{margin-top:22px;color:#777;font-size:13px}
+.back a{color:#555}
+@media(max-width:600px){.tr-link{display:block;width:100%;text-align:center;padding:15px 24px}.tool.page{width:100%;margin-top:0}.tool.page .tr-box{min-height:130px}}
+"""
+
+PAGE = r"""
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if query %}{{ query }} — {% endif %}Comet</title>
+<style>
+{{ style|safe }}
 </style>
 </head>
 <body>
@@ -96,13 +131,148 @@ button:hover{background:#ddd}
 <button type="submit">Search</button>
 </form>
 <div class="hubs home-hubs">Explore:
-{% for h in hubs %}<a href="{{ h.home }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>{% endfor %}
+{% for h in hubs %}<a href="{{ h.home }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>
+{% endfor %}
 </div>
-<section class="tool" id="translator">
+<a class="tr-link" href="/translate">Comet Translate &gt;</a>
+{% if headlines %}
+<section class="news">
+<h2>Top headlines</h2>
+<ul class="headlines">
+{% for h in headlines %}
+<li><a href="{{ h.url }}" target="_blank" rel="noopener noreferrer">{{ h.title }}</a><span>{{ h.source }}</span></li>
+{% endfor %}
+</ul>
+</section>
+{% endif %}
+</main>
+<footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
+{% else %}
+<header class="results-header">
+<a class="small-brand" href="/">Comet<span>.</span></a>
+<form class="search-form" action="/search" method="get">
+<input name="q" type="search" value="{{ query|e }}" aria-label="Search Comet">
+<button type="submit">Search</button>
+</form>
+</header>
+<main class="results">
+<div class="hubs">Also search on:
+{% for h in hubs %}{% if h.search %}<a href="{{ h.search }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>
+{% endif %}{% endfor %}
+</div>
+{% for item in results[:first_n] %}
+<article class="result">
+<a class="result-title" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
+<div class="result-url">{{ item.url }}</div>
+<div class="snippet">{{ item.snippet }}</div>
+</article>
+{% endfor %}
+{% if web_pending %}
+<div id="web" data-q="{{ query }}">
+<div class="empty" id="web-status">{% if not results %}Searching...{% endif %}</div>
+</div>
+{% endif %}
+{% if results|length > first_n %}
+<details class="more">
+<summary>More results ({{ results|length - first_n }})</summary>
+{% for item in results[first_n:] %}
+<article class="result">
+<a class="result-title" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
+<div class="result-url">{{ item.url }}</div>
+<div class="snippet">{{ item.snippet }}</div>
+</article>
+{% endfor %}
+</details>
+{% endif %}
+</main>
+<script>
+(function () {
+  var SHOW = 8;
+  var box = document.getElementById("web");
+  if (!box) return;
+  var status = document.getElementById("web-status");
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  }
+  function card(i) {
+    var article = el("article", "result");
+    var a = el("a", "result-title", i.title);
+    a.href = i.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    article.append(a, el("div", "result-url", i.url + " · " + i.source), el("div", "snippet", i.snippet));
+    return article;
+  }
+  fetch("/api/web?q=" + encodeURIComponent(box.dataset.q))
+    .then(function (r) {
+      if (!r.ok) throw new Error("status " + r.status);
+      return r.json();
+    })
+    .then(function (d) {
+      var seen = new Set(Array.prototype.map.call(
+        document.querySelectorAll(".result-title"), function (a) { return a.href; }));
+      var hasLocal = seen.size > 0;
+      var items = d.results.filter(function (i) {
+        try {
+          var href = new URL(i.url).href;
+          if (seen.has(href)) return false;
+          seen.add(href);
+          return true;
+        } catch (e) { return false; }
+      });
+      if (!items.length) {
+        if (hasLocal) { status.remove(); } else { status.textContent = "No results found."; }
+        return;
+      }
+      status.remove();
+      items.slice(0, SHOW).forEach(function (i) { box.append(card(i)); });
+      if (items.length > SHOW) {
+        var more = el("details", "more");
+        more.append(el("summary", "", "More results (" + (items.length - SHOW) + ")"));
+        items.slice(SHOW).forEach(function (i) { more.append(card(i)); });
+        box.append(more);
+      }
+      var credits = el("div", "credits", "Sources: ");
+      d.credits.forEach(function (c, n) {
+        if (n) credits.append(", ");
+        var a = el("a", "", c.name);
+        a.href = c.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+        credits.append(a);
+        if (c.license) credits.append(" (" + c.license + ")");
+      });
+      box.append(credits);
+    })
+    .catch(function () {
+      if (document.querySelector(".result-title")) { status.remove(); }
+      else { status.textContent = "No results right now. Try again in a minute."; }
+    });
+})();
+</script>
+<footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
+{% endif %}
+</body>
+</html>
+"""
+
+TRANSLATE_PAGE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Translate — Comet</title>
+<style>
+{{ style|safe }}
+</style>
+</head>
+<body>
+<main class="home">
+<h1 class="brand"><a href="/" style="color:inherit;text-decoration:none">Comet<span>.</span></a></h1>
+<section class="tool page" id="translator">
 <h2>Translate</h2>
 <div class="tr-bar">
 <select id="tr-from" aria-label="Translate from">
-<option value="auto">Detect language</option>
+<option value="auto">Auto-detect</option>
 {% for code, name in langs %}<option value="{{ code }}">{{ name }}</option>{% endfor %}
 </select>
 <button type="button" id="tr-swap" title="Swap languages" aria-label="Swap languages">&#8644;</button>
@@ -119,16 +289,7 @@ button:hover{background:#ddd}
 </div>
 <div class="tr-note">Machine translation can be wrong.</div>
 </section>
-{% if headlines %}
-<section class="news">
-<h2>Top headlines</h2>
-<ul class="headlines">
-{% for h in headlines %}
-<li><a href="{{ h.url }}" target="_blank" rel="noopener noreferrer">{{ h.title }}</a><span>{{ h.source }}</span></li>
-{% endfor %}
-</ul>
-</section>
-{% endif %}
+<div class="back"><a href="/">&larr; Back to search</a></div>
 </main>
 <script>
 (function () {
@@ -262,109 +423,6 @@ button:hover{background:#ddd}
 })();
 </script>
 <footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
-{% else %}
-<header class="results-header">
-<a class="small-brand" href="/">Comet<span>.</span></a>
-<form class="search-form" action="/search" method="get">
-<input name="q" type="search" value="{{ query|e }}" aria-label="Search Comet">
-<button type="submit">Search</button>
-</form>
-</header>
-<main class="results">
-<div class="hubs">Also search on:
-{% for h in hubs %}{% if h.search %}<a href="{{ h.search }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>{% endif %}{% endfor %}
-</div>
-{% for item in results[:first_n] %}
-<article class="result">
-<a class="result-title" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
-<div class="result-url">{{ item.url }}</div>
-<div class="snippet">{{ item.snippet }}</div>
-</article>
-{% endfor %}
-{% if web_pending %}
-<div id="web" data-q="{{ query }}">
-<div class="empty" id="web-status">{% if not results %}Searching...{% endif %}</div>
-</div>
-{% endif %}
-{% if results|length > first_n %}
-<details class="more">
-<summary>More results ({{ results|length - first_n }})</summary>
-{% for item in results[first_n:] %}
-<article class="result">
-<a class="result-title" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
-<div class="result-url">{{ item.url }}</div>
-<div class="snippet">{{ item.snippet }}</div>
-</article>
-{% endfor %}
-</details>
-{% endif %}
-</main>
-<script>
-(function () {
-  var SHOW = 8;
-  var box = document.getElementById("web");
-  if (!box) return;
-  var status = document.getElementById("web-status");
-  function el(tag, cls, text) {
-    var e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text) e.textContent = text;
-    return e;
-  }
-  function card(i) {
-    var article = el("article", "result");
-    var a = el("a", "result-title", i.title);
-    a.href = i.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-    article.append(a, el("div", "result-url", i.url + " · " + i.source), el("div", "snippet", i.snippet));
-    return article;
-  }
-  fetch("/api/web?q=" + encodeURIComponent(box.dataset.q))
-    .then(function (r) {
-      if (!r.ok) throw new Error("status " + r.status);
-      return r.json();
-    })
-    .then(function (d) {
-      var seen = new Set(Array.prototype.map.call(
-        document.querySelectorAll(".result-title"), function (a) { return a.href; }));
-      var hasLocal = seen.size > 0;
-      var items = d.results.filter(function (i) {
-        try {
-          var href = new URL(i.url).href;
-          if (seen.has(href)) return false;
-          seen.add(href);
-          return true;
-        } catch (e) { return false; }
-      });
-      if (!items.length) {
-        if (hasLocal) { status.remove(); } else { status.textContent = "No results found."; }
-        return;
-      }
-      status.remove();
-      items.slice(0, SHOW).forEach(function (i) { box.append(card(i)); });
-      if (items.length > SHOW) {
-        var more = el("details", "more");
-        more.append(el("summary", "", "More results (" + (items.length - SHOW) + ")"));
-        items.slice(SHOW).forEach(function (i) { more.append(card(i)); });
-        box.append(more);
-      }
-      var credits = el("div", "credits", "Sources: ");
-      d.credits.forEach(function (c, n) {
-        if (n) credits.append(", ");
-        var a = el("a", "", c.name);
-        a.href = c.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-        credits.append(a);
-        if (c.license) credits.append(" (" + c.license + ")");
-      });
-      box.append(credits);
-    })
-    .catch(function () {
-      if (document.querySelector(".result-title")) { status.remove(); }
-      else { status.textContent = "No results right now. Try again in a minute."; }
-    });
-})();
-</script>
-<footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
-{% endif %}
 </body>
 </html>
 """
@@ -1050,8 +1108,12 @@ def api_translate():
 
 @app.get("/")
 def home():
-    return render_template_string(PAGE, query="", results=[], headlines=top_headlines(),
+    return render_template_string(PAGE, style=STYLE, query="", results=[], headlines=top_headlines(),
                                   hubs=hub_links(), langs=LANGS)
+
+@app.get("/translate")
+def translate_page():
+    return render_template_string(TRANSLATE_PAGE, langs=LANGS, style=STYLE)
 
 @app.get("/bot")
 def bot_info():
@@ -1076,7 +1138,7 @@ def search():
     query = request.args.get("q", "").strip()
     local = search_index(query) if (query and SHOW_INDEX) else []
     return render_template_string(
-        PAGE, query=query, results=local, local_count=len(local), first_n=LOCAL_FIRST,
+        PAGE, style=STYLE, query=query, results=local, local_count=len(local), first_n=LOCAL_FIRST,
         web_pending=bool(query), hubs=hub_links(query), langs=LANGS,
     )
 
