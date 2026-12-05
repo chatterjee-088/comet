@@ -135,22 +135,113 @@ button:hover{background:#ddd}
   var $ = function (id) { return document.getElementById(id); };
   var from = $("tr-from"), to = $("tr-to"), input = $("tr-in"), out = $("tr-out"),
       status = $("tr-status"), go = $("tr-go"), busy = false;
+  var decoder = document.createElement("textarea");
+  function decode(t) { decoder.innerHTML = t; return decoder.value; }
+  function langName(code) {
+    if (!code) return null;
+    var opts = from.options, short = String(code).split("-")[0].toLowerCase();
+    for (var i = 0; i < opts.length; i++) {
+      if (opts[i].value === "auto") continue;
+      if (opts[i].value.toLowerCase() === String(code).toLowerCase()) return opts[i].text;
+    }
+    for (var j = 0; j < opts.length; j++) {
+      if (opts[j].value.split("-")[0].toLowerCase() === short && opts[j].value !== "auto") return opts[j].text;
+    }
+    return code;
+  }
+  // Break text into pieces of at most `limit` characters; "\n" pieces keep the line breaks.
+  function chunks(text, limit) {
+    var pieces = [];
+    var lines = text.split("\n");
+    lines.forEach(function (line, i) {
+      if (line.trim()) {
+        var cur = "";
+        (line.match(/[^.!?。！？]+[.!?。！？]*\s*/g) || [line]).forEach(function (s) {
+          while (s.length > limit) {
+            var cut = s.lastIndexOf(" ", limit);
+            if (cut < 1) cut = limit;
+            if (cur.trim()) { pieces.push(cur.trim()); cur = ""; }
+            pieces.push(s.slice(0, cut).trim());
+            s = s.slice(cut).replace(/^\s+/, "");
+          }
+          if (cur && cur.length + s.length > limit) { pieces.push(cur.trim()); cur = s; }
+          else { cur += s; }
+        });
+        if (cur.trim()) pieces.push(cur.trim());
+      }
+      if (i < lines.length - 1) pieces.push("\n");
+    });
+    return pieces;
+  }
+  function translateAll(text, limit, one) {
+    var pieces = chunks(text, limit), jobs = [];
+    pieces.forEach(function (p) { if (p !== "\n") jobs.push(one(p)); });
+    if (jobs.length > 10) return Promise.reject(new Error("That text is too long."));
+    return Promise.all(jobs).then(function (res) {
+      var k = 0, result = "", prevText = false, detected = null;
+      pieces.forEach(function (p) {
+        if (p === "\n") { result += "\n"; prevText = false; return; }
+        var r = res[k++];
+        detected = detected || r.detected;
+        result += (prevText ? " " : "") + r.text;
+        prevText = true;
+      });
+      return {text: result.trim(), detected: langName(detected)};
+    });
+  }
+  // Engine 1: Google, called from the visitor's own browser.
+  function google(p) {
+    var url = "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=" +
+      encodeURIComponent(from.value) + "&tl=" + encodeURIComponent(to.value) + "&q=" + encodeURIComponent(p);
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error("google " + r.status);
+      return r.json();
+    }).then(function (d) {
+      var t = (d[0] || []).map(function (x) { return (x && x[0]) || ""; }).join("");
+      if (!t) throw new Error("google empty");
+      return {text: t, detected: typeof d[2] === "string" ? d[2] : null};
+    });
+  }
+  // Engine 2: MyMemory, also from the visitor's browser (so the daily limit is per visitor).
+  function mymemory(p) {
+    var pair = (from.value === "auto" ? "Autodetect" : from.value) + "|" + to.value;
+    return fetch("https://api.mymemory.translated.net/get?q=" + encodeURIComponent(p) +
+      "&langpair=" + encodeURIComponent(pair)).then(function (r) { return r.json(); }).then(function (d) {
+      var t = (d && d.responseData && d.responseData.translatedText) || "";
+      if (!t || String(d.responseStatus) !== "200" || /MYMEMORY WARNING/i.test(t)) throw new Error("mymemory limit");
+      return {text: decode(t), detected: d.responseData.detectedLanguage || null};
+    });
+  }
+  // Engine 3: Comet's own server, which tries Google, MyMemory and Lingva in turn.
+  function server(text) {
+    return fetch("/api/translate", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({text: text, from: from.value, to: to.value})
+    }).then(function (r) {
+      return r.json().then(function (d) {
+        if (!r.ok || d.error) throw new Error(d.error || "server error");
+        return {text: d.translation, detected: d.detected};
+      });
+    });
+  }
+  function translate(text) {
+    var errors = [];
+    return translateAll(text, 900, google)
+      .catch(function (e) { errors.push("browser google: " + e.message); return translateAll(text, 450, mymemory); })
+      .catch(function (e) { errors.push("browser mymemory: " + e.message); return server(text); })
+      .catch(function (e) { errors.push(e.message); throw new Error(errors.join(" | ")); });
+  }
   function run() {
     var text = input.value.trim();
     if (!text || busy) { if (!text) { out.value = ""; status.textContent = ""; } return; }
     busy = true; go.disabled = true; status.textContent = "Translating...";
-    fetch("/api/translate", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({text: text, from: from.value, to: to.value})
-    })
-      .then(function (r) { return r.json().then(function (d) { return {ok: r.ok, d: d}; }); })
-      .then(function (x) {
-        if (!x.ok || x.d.error) { out.value = ""; status.textContent = x.d.error || "Translation failed."; return; }
-        out.value = x.d.translation;
-        status.textContent = x.d.detected ? "Detected: " + x.d.detected : "";
+    translate(text)
+      .then(function (r) {
+        out.value = r.text;
+        status.textContent = r.detected ? "Detected: " + r.detected : "";
       })
-      .catch(function () { status.textContent = "Could not reach the translator. Try again."; })
+      .catch(function (e) { out.value = ""; status.textContent = e.message; })
       .then(function () { busy = false; go.disabled = false; });
   }
   go.addEventListener("click", run);
@@ -838,17 +929,70 @@ def _mymemory_chunk(chunk, src, dst):
         raise ValueError("mymemory refused")
     return html.unescape(text), (data.get("responseData") or {}).get("detectedLanguage")
 
+_ms_token = {"v": "", "ts": 0.0}
+MS_CODES = {"zh-CN": "zh-Hans", "zh-TW": "zh-Hant", "no": "nb"}
+
+def _microsoft_chunk(chunk, src, dst):
+    """Microsoft Edge's free translator: a separate provider from Google."""
+    if not _ms_token["v"] or time.time() - _ms_token["ts"] > 480:
+        r = requests.get("https://edge.microsoft.com/translate/auth",
+                         headers={"User-Agent": BROWSER_UA}, timeout=5)
+        if r.status_code != 200 or not r.text.strip():
+            raise ValueError(f"auth {r.status_code}")
+        _ms_token["v"], _ms_token["ts"] = r.text.strip(), time.time()
+    params = {"api-version": "3.0", "to": MS_CODES.get(dst, dst)}
+    if src != "auto":
+        params["from"] = MS_CODES.get(src, src)
+    r = requests.post("https://api-edge.cognitive.microsofttranslator.com/translate", params=params,
+                      json=[{"Text": chunk}], timeout=8,
+                      headers={"Authorization": "Bearer " + _ms_token["v"], "User-Agent": BROWSER_UA})
+    if r.status_code != 200:
+        _ms_token["ts"] = 0.0  # get a fresh token next time
+        raise ValueError(f"status {r.status_code}")
+    item = r.json()[0]
+    text = item["translations"][0]["text"]
+    if not text:
+        raise ValueError("empty")
+    return text, (item.get("detectedLanguage") or {}).get("language")
+
+def _lingva_chunk(chunk, src, dst):
+    for host in ("lingva.ml", "lingva.lunar.icu"):
+        try:
+            r = requests.get(f"https://{host}/api/v1/{src}/{dst}/{quote(chunk, safe='')}",
+                             headers={"User-Agent": BROWSER_UA}, timeout=6)
+            text = r.json().get("translation") if r.status_code == 200 else None
+            if text:
+                return text, None
+        except Exception:
+            pass
+    raise ValueError("unavailable")
+
+def _why(error):
+    return str(error)[:60] if isinstance(error, ValueError) else type(error).__name__
+
 def _translate_chunk(chunk, src, dst):
-    """Returns (translated, detected_language_or_None). Raises RuntimeError with a friendly message."""
+    """Returns (translated, detected_language_or_None). Raises RuntimeError naming each engine's failure."""
+    reasons = []
     try:
         return _google_chunk(chunk, src, dst)
-    except Exception:
-        pass
-    try:  # backup engine, in pieces small enough for it
-        parts = [_mymemory_chunk(p, src, dst) for p in _split_text(chunk, MM_CHUNK) if p.strip()]
+    except Exception as error:
+        reasons.append("google: " + _why(error))
+    try:
+        return _microsoft_chunk(chunk, src, dst)
+    except Exception as error:
+        reasons.append("microsoft: " + _why(error))
+    pieces = [p for p in _split_text(chunk, MM_CHUNK) if p.strip()]
+    try:
+        parts = [_mymemory_chunk(p, src, dst) for p in pieces]
         return " ".join(t for t, _ in parts), next((d for _, d in parts if d), None)
-    except Exception:
-        raise RuntimeError("The translator is busy right now. Please try again in a moment.")
+    except Exception as error:
+        reasons.append("mymemory: " + _why(error))
+    try:
+        parts = [_lingva_chunk(p, src, dst) for p in pieces]
+        return " ".join(t for t, _ in parts), None
+    except Exception as error:
+        reasons.append("lingva: " + _why(error))
+    raise RuntimeError("Translation failed on the server (" + "; ".join(reasons) + ").")
 
 def translate_text(text, src, dst):
     pieces = _split_text(text)
@@ -872,6 +1016,8 @@ def translate_text(text, src, dst):
             last_was_text = True
     return "".join(out).strip(), detected
 
+_tr_cache = {}
+
 @app.post("/api/translate")
 def api_translate():
     body = request.get_json(silent=True) or {}
@@ -883,17 +1029,24 @@ def api_translate():
         return {"error": f"Please keep it under {TR_MAX_CHARS} characters."}, 400
     if dst not in LANG_CODES or (src != "auto" and src not in LANG_CODES):
         return {"error": "Choose a supported language."}, 400
-    if rate_limited(limit=30, window=60, bucket="translate"):
-        return {"error": "Too many translations. Wait a minute and try again."}, 429
     if src == dst:
         return {"translation": text, "detected": None}
+    key = (text, src, dst)
+    if key in _tr_cache:  # repeat requests never touch an engine or the rate limit
+        return _tr_cache[key]
+    if rate_limited(limit=30, window=60, bucket="translate"):
+        return {"error": "Too many translations. Wait a minute and try again."}, 429
     try:
         translation, detected = translate_text(text, src, dst)
     except RuntimeError as error:
         return {"error": str(error)}, 502
     code = (detected or "").split("-")[0].lower()
     name = next((n for c, n in LANGS if c.lower() == (detected or "").lower() or c.lower() == code), None)
-    return {"translation": translation, "detected": name or (detected or None)}
+    result = {"translation": translation, "detected": name or (detected or None)}
+    if len(_tr_cache) > 500:
+        _tr_cache.clear()
+    _tr_cache[key] = result
+    return result
 
 @app.get("/")
 def home():
