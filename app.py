@@ -58,12 +58,6 @@ button:hover{background:#ddd}
 .credits a{color:#999}
 .more{margin:8px 0 25px}
 .more summary{cursor:pointer;color:#555;font-size:13px;margin:0 0 20px}
-.hubs{color:#888;font-size:12px;line-height:1.9;margin:0 0 6px}
-.hubs a{color:#555;margin-right:12px;white-space:nowrap}
-.hubs a:hover{color:#000}
-.hub-row{margin:0 0 6px}
-.hub-label{color:#aaa;margin-right:10px;font-size:10px;text-transform:uppercase;letter-spacing:1px}
-.home-hubs{width:min(590px,92vw);margin-top:16px;text-align:center}
 .tool{width:min(590px,92vw);margin-top:36px;border:1px solid #ddd;padding:18px 18px 16px}
 .tool h2{font:700 clamp(22px,4vw,28px) Georgia,"Times New Roman",serif;letter-spacing:-1.2px;color:#111;line-height:1.1;margin:0 0 14px}
 .tr-bar{display:flex;gap:8px;align-items:center;margin:0 0 10px}
@@ -87,8 +81,7 @@ html{-webkit-text-size-adjust:100%}
 .search-form,.results-header .search-form{min-width:0}
 .search-form input,.results-header input{font-size:16px;width:0}
 .search-form button{padding:0 18px;font-size:14px}
-.home-hubs,.news,.tool{width:100%}
-.home-hubs{margin-top:14px}
+.news,.tool{width:100%}
 .tool{margin-top:26px;padding:14px 12px}
 .tr-bar{gap:6px}
 .tr-bar select,.tr-bar button{height:44px}
@@ -132,12 +125,6 @@ PAGE = r"""
 <input name="q" type="search" autofocus autocomplete="off" aria-label="Search Comet">
 <button type="submit">Search</button>
 </form>
-<div class="hubs home-hubs">
-{% for g in hubs %}<div class="hub-row"><span class="hub-label">{{ g.label }}</span>
-{% for h in g.links %}<a href="{{ h.home }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>
-{% endfor %}</div>
-{% endfor %}
-</div>
 <a class="tr-link" href="/translate">Comet Translate &gt;</a>
 {% if headlines %}
 <section class="news">
@@ -160,13 +147,6 @@ PAGE = r"""
 </form>
 </header>
 <main class="results">
-<div class="hubs">
-<div class="hub-row"><span class="hub-label">Also search on</span></div>
-{% for g in hubs %}<div class="hub-row"><span class="hub-label">{{ g.label }}</span>
-{% for h in g.links %}<a href="{{ h.search }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>
-{% endfor %}</div>
-{% endfor %}
-</div>
 {% for item in results[:first_n] %}
 <article class="result">
 <a class="result-title" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
@@ -937,56 +917,6 @@ def top_headlines():
                 _news["ts"] = time.time() - NEWS_TTL + 60
         return list(_news["items"])
 
-# Major resource hubs. "home" is shown on the home page. "search" is a link to the hub's own
-# search page for the visitor's query; it is a plain outbound link, so nothing is scraped.
-# Britannica has no public API and its terms don't allow scraping, so it is link-only.
-# {q} = the visitor's query, URL-encoded. {tag} = the query as one lowercase word (for hashtag pages).
-# Links only: Comet never scrapes these sites. Most have no public search API, and their terms forbid it.
-HUBS = [
-    ("Reference", [
-        ("Wikipedia", "https://www.wikipedia.org", "https://en.wikipedia.org/w/index.php?search={q}"),
-        ("Britannica", "https://www.britannica.com", "https://www.britannica.com/search?query={q}"),
-        ("Fandom", "https://www.fandom.com", "https://www.fandom.com/search?q={q}"),
-        ("NASA", "https://www.nasa.gov", "https://search.nasa.gov/search?query={q}"),
-        ("Smithsonian", "https://www.si.edu", "https://www.si.edu/search?edan_q={q}"),
-        ("Library of Congress", "https://www.loc.gov", "https://www.loc.gov/search/?q={q}"),
-        ("Khan Academy", "https://www.khanacademy.org", "https://www.khanacademy.org/search?page_search_query={q}"),
-        ("Internet Archive", "https://archive.org", "https://archive.org/search?query={q}"),
-    ]),
-    ("Social and video", [
-        ("Reddit", "https://www.reddit.com", "https://www.reddit.com/search/?q={q}"),
-        ("Quora", "https://www.quora.com", "https://www.quora.com/search?q={q}"),
-        ("YouTube", "https://www.youtube.com", "https://www.youtube.com/results?search_query={q}"),
-        ("X", "https://x.com", "https://x.com/search?q={q}"),
-        ("Instagram", "https://www.instagram.com", "https://www.instagram.com/explore/tags/{tag}/"),
-        ("Facebook", "https://www.facebook.com", "https://www.facebook.com/search/top?q={q}"),
-        ("TikTok", "https://www.tiktok.com", "https://www.tiktok.com/search?q={q}"),
-        ("Discord", "https://discord.com", "https://disboard.org/search?keyword={q}"),
-        ("Pinterest", "https://www.pinterest.com", "https://www.pinterest.com/search/pins/?q={q}"),
-        ("Twitch", "https://www.twitch.tv", "https://www.twitch.tv/search?term={q}"),
-        ("LinkedIn", "https://www.linkedin.com", "https://www.linkedin.com/search/results/all/?keywords={q}"),
-    ]),
-    ("Developers", [
-        ("GitHub", "https://github.com", "https://github.com/search?q={q}"),
-        ("Stack Overflow", "https://stackoverflow.com", "https://stackoverflow.com/search?q={q}"),
-        ("Hacker News", "https://news.ycombinator.com", "https://hn.algolia.com/?q={q}"),
-        ("Medium", "https://medium.com", "https://medium.com/search?q={q}"),
-    ]),
-]
-
-def hub_links(query=""):
-    q = quote(query)
-    tag = quote(re.sub(r"\W+", "", query.lower()))
-    groups = []
-    for label, hubs in HUBS:
-        links = []
-        for name, home, search in hubs:
-            # Discord has no search page of its own; its search link goes to the Disboard server list.
-            url = search.format(q=q, tag=tag) if (tag or "{tag}" not in search) else home
-            links.append({"name": name, "home": home, "search": url})
-        groups.append({"label": label, "links": links})
-    return groups
-
 # Translator. The main engine is Google Translate's free web endpoint (no key, no published
 # daily quota). It is unofficial, so Google could throttle it; MyMemory is the backup
 # (free, but its daily quota is per IP and shared hosts like Render often exhaust it).
@@ -1184,7 +1114,7 @@ def api_translate():
 @app.get("/")
 def home():
     return render_template_string(PAGE, style=STYLE, query="", results=[], headlines=top_headlines(),
-                                  hubs=hub_links(), langs=LANGS)
+                                  langs=LANGS)
 
 @app.get("/translate")
 def translate_page():
@@ -1214,7 +1144,7 @@ def search():
     local = search_index(query) if (query and SHOW_INDEX) else []
     return render_template_string(
         PAGE, style=STYLE, query=query, results=local, local_count=len(local), first_n=LOCAL_FIRST,
-        web_pending=bool(query), hubs=hub_links(query), langs=LANGS,
+        web_pending=bool(query), langs=LANGS,
     )
 
 @app.get("/api/web")
