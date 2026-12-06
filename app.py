@@ -137,7 +137,6 @@ PAGE = r"""
 </section>
 {% endif %}
 </main>
-<footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
 {% else %}
 <header class="results-header">
 <a class="small-brand" href="/">Comet<span>.</span></a>
@@ -408,7 +407,6 @@ TRANSLATE_PAGE = r"""<!doctype html>
   });
 })();
 </script>
-<footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
 </body>
 </html>
 """
