@@ -236,7 +236,6 @@ PAGE = r"""
     });
 })();
 </script>
-<footer class="footer"><span>COMET SEARCH</span><span>MONOCHROME BY DESIGN</span></footer>
 {% endif %}
 </body>
 </html>
